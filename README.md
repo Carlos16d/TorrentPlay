@@ -21,7 +21,9 @@ Aplicação Android nativa (`com.meuapp.player`) otimizada para streaming sequen
 ## Como compilar o APK no GitHub
 
 1. Faça commit e push deste repositório para o GitHub.
-2. Abra a aba **Actions** → workflow **Build Android APK** (roda automaticamente no `push` ou manualmente via **Run workflow**).
-3. Baixe o artifact **`torrent-stream-debug-apk`** (`app-debug.apk`).
+2. Abra a aba **Actions** → workflow **Build Release APK** (roda automaticamente no `push` ou manualmente via **Run workflow**).
+3. Após concluir, abra a aba **Releases** do repositório e baixe diretamente o arquivo **`app-release.apk`** (sem `.zip`).
+
+> **Assinatura do APK**: se você ainda não configurou os secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` e `KEY_PASSWORD`, o build assina automaticamente com a chave de teste para o APK instalar direto no celular.
 
 > **Nota sobre torrents 8K (`4320p H265`)**: o controle adaptativo (teto 5 MB/s) reduz aquecimento e consumo, mas vídeos 8K exigem alta taxa de bits e decodificador compatível; se engasgar no aparelho, teste primeiro em `1080p` ou `2160p`.
