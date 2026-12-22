@@ -23,12 +23,14 @@ import java.util.Locale;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
- * Engine de streaming BitTorrent com buffer deslizante estilo YouTube:
- * - Inicio rapido: baixa cabecalho (peca 0), indice MKV Cues (ultima peca) e primeiras pecas em paralelo,
- *   usando whole_pieces_threshold=0, strict_end_game_mode=false e request_timeout=5s.
- * - Deadlines cacheados (evita resetar o escalonador do libtorrent em loop).
- * - Limites reais (payload + overhead): Normal 1.5 MB/s (~1.7 MB/s barra), Turbo 2.5 MB/s (~2.8 MB/s barra),
- *   Buffer OK 128 KB/s keep-alive mantendo seeds conectados.
+ * Engine de streaming BitTorrent com ordem sequencial real e buffer deslizante estilo YouTube:
+ * - Frente estreita (prioridade 7/6 com deadline apenas nas proximas 3 pecas): todos os seeds
+ *   atacam em paralelo a peca atual e a proxima, sem dividir banda em 16 pecas ao mesmo tempo.
+ * - Horizonte rolante limitado (apenas +37 pecas a frente ficam em prioridade 1 para manter
+ *   16-20 seeds conectados sem NUNCA baixar pecas aleatorias como 685, 738 ou 1039).
+ * - beginFastSeek() limpa deadlines e zera a janela antiga na hora (sem desperdiçar 3-4s no seek).
+ * - Limites reais: Normal 1.5 MB/s (~1.7 MB/s barra), Turbo 2.5 MB/s (~2.8 MB/s barra),
+ *   Buffer OK 128 KB/s keep-alive.
  * - Log em lote (1x por segundo) das pecas baixadas, sem impacto na reproducao.
  */
 public class TorrentEngine {
@@ -93,11 +95,15 @@ public class TorrentEngine {
     private static final int KEEP_ALIVE_LIMIT_BYTES = 128 * 1024;           // 128 KB/s (mantem seeds quentes)
     private static final int UPLOAD_LIMIT_BYTES = 192 * 1024;               // 192 KB/s
 
-    // Janela deslizante estilo YouTube:
-    // - Pecas FUTURAS sempre ficam em prioridade 1 (NUNCA 0! Evita cair de 20 para 0 peers!)
-    // - Deadlines time-critical + whole_pieces_threshold=0 fazem TODOS os seeds atacarem a janela primeiro!
+    // Janela deslizante em ordem real:
+    // - Frente estreita (dist 0..2): unica com deadline + prioridade 7/6 (sem espalhar banda!)
+    // - Buffer (dist 3..13): prioridade 4/2 sem deadline
+    // - Ancora de seeds (dist 14..37): prioridade 1 (mantem 16-20 seeds conectados; NUNCA zera tudo!)
+    // - Fora do horizonte (> +37 e passado, exceto 0..1 e ultima): prioridade 0 (ZERO pecas aleatorias!)
     private static final int HEADER_PROTECT_PIECES = 2;
-    private static final int WINDOW_ACTIVE_PIECES = 16;
+    private static final int WINDOW_ACTIVE_PIECES = 14;
+    private static final int SEED_ANCHOR_PIECES = 24;
+    private static final int HORIZON_PIECES = WINDOW_ACTIVE_PIECES + SEED_ANCHOR_PIECES;
     private static final int BUFFER_TARGET_PIECES = 14;
     private static final int BUFFER_RESUME_PIECES = 8;
     private static final int BUFFER_TURBO_THRESHOLD = 3;
@@ -411,27 +417,35 @@ public class TorrentEngine {
             prios[bestIdx] = Priority.LOW;
             torrentHandle.prioritizeFiles(prios);
 
-            // NUNCA zera as pecas futuras! Mantem o arquivo em prioridade 1 (seeds sempre conectados!)
-            // e ja aplica deadlines apertados em 0, ultima e 1..11 para nenhum peer perder tempo com pecas aleatorias.
+            // Zera o arquivo todo primeiro e abre SOMENTE o horizonte inicial [0..HORIZON_PIECES] + ultima peca!
+            // Isso elimina 100% das pecas aleatorias (685, 738, 651, 1030, 1039) e mantem os seeds conectados!
+            int initialHorizonEnd = Math.min(lastFilePiece, firstFilePiece + HORIZON_PIECES - 1);
             for (int i = firstFilePiece; i <= lastFilePiece; i++) {
+                setPiecePriorityCached(i, (byte) 0);
+            }
+            for (int i = firstFilePiece; i <= initialHorizonEnd; i++) {
                 setPiecePriorityCached(i, (byte) 1);
             }
+
+            // Concentra 100% dos seeds na peca 0 (cabecalho) e na ultima peca (indice MKV) primeiro!
             setPiecePriorityCached(firstFilePiece, (byte) 7);
             setPieceDeadlineCached(firstFilePiece, 0);
             if (lastFilePiece != firstFilePiece) {
                 setPiecePriorityCached(lastFilePiece, (byte) 7);
                 setPieceDeadlineCached(lastFilePiece, 0);
             }
-            int startupWindowEnd = Math.min(lastFilePiece - 1, firstFilePiece + 11);
-            for (int i = firstFilePiece + 1; i <= startupWindowEnd; i++) {
-                int dist = i - firstFilePiece;
-                if (dist <= 5) {
-                    setPiecePriorityCached(i, (byte) 7);
-                    setPieceDeadlineCached(i, 150 + ((dist - 1) * 100));
-                } else {
-                    setPiecePriorityCached(i, (byte) 6);
-                    setPieceDeadlineCached(i, 800 + ((dist - 6) * 200));
-                }
+            // Pre-preenche apenas a frente estreita logo apos 0 (sem espalhar em 12+ deadlines!)
+            if (firstFilePiece + 1 < lastFilePiece) {
+                setPiecePriorityCached(firstFilePiece + 1, (byte) 6);
+                setPieceDeadlineCached(firstFilePiece + 1, 100);
+            }
+            if (firstFilePiece + 2 < lastFilePiece) {
+                setPiecePriorityCached(firstFilePiece + 2, (byte) 5);
+                setPieceDeadlineCached(firstFilePiece + 2, 250);
+            }
+            int startupTailEnd = Math.min(lastFilePiece - 1, firstFilePiece + WINDOW_ACTIVE_PIECES - 1);
+            for (int i = firstFilePiece + 3; i <= startupTailEnd; i++) {
+                setPiecePriorityCached(i, i <= firstFilePiece + 5 ? (byte) 4 : (byte) 2);
             }
 
             torrentHandle.forceReannounce();
@@ -607,6 +621,22 @@ public class TorrentEngine {
         nextMainStreamId();
         protectSeekRestart(8000L);
         seekBoostUntilMs = System.currentTimeMillis() + SEEK_LOCKOUT_MS;
+        // Cancela IMEDIATAMENTE os deadlines e prioridades da janela antiga (evita desperdiçar 3-4s
+        // terminando pecas velhas como 76..80 antes do LibVLC pedir o novo keyframe!)
+        synchronized (torrentLock) {
+            if (torrentHandle != null && torrentHandle.isValid()) {
+                clearDeadlinesAndResetCache();
+                int headerEnd = Math.min(lastFilePiece, firstFilePiece + HEADER_PROTECT_PIECES - 1);
+                int oldStart = Math.max(firstFilePiece, lastAppliedCursor >= 0 ? lastAppliedCursor : playbackCursorPiece);
+                int oldEnd = Math.min(lastFilePiece, oldStart + WINDOW_ACTIVE_PIECES - 1);
+                for (int i = oldStart; i <= oldEnd; i++) {
+                    if (i <= headerEnd || i == lastFilePiece) continue;
+                    if (!torrentHandle.havePiece(i)) {
+                        setPiecePriorityCached(i, (byte) 0);
+                    }
+                }
+            }
+        }
         setBandwidthMode(BandwidthMode.TURBO, "Seek rapido (aguardando indice MKV)");
     }
 
@@ -670,7 +700,7 @@ public class TorrentEngine {
         synchronized (torrentLock) {
             if (torrentHandle == null || !torrentHandle.isValid()) return;
 
-            int windowEnd = Math.min(lastFilePiece, targetPiece + WINDOW_ACTIVE_PIECES - 1);
+            int horizonEnd = Math.min(lastFilePiece, targetPiece + HORIZON_PIECES - 1);
             int headerEnd = Math.min(lastFilePiece, firstFilePiece + HEADER_PROTECT_PIECES - 1);
             boolean needFullSweep = isSeek || lastAppliedCursor == -1 || Math.abs(targetPiece - lastAppliedCursor) >= 6;
 
@@ -678,8 +708,9 @@ public class TorrentEngine {
                 clearDeadlinesAndResetCache();
             }
 
-            // 1. Deadlines apertados na janela de 16 pecas (cache evita resetar a fila em loop!)
-            for (int i = targetPiece; i <= windowEnd; i++) {
+            // 1. Frente estreita EM ORDEM: apenas dist 0..2 recebem deadline (7/7/6), concentrando
+            //    todos os seeds na peca atual em vez de dividir 2.5 MB/s por 16 pecas ao mesmo tempo!
+            for (int i = targetPiece; i <= horizonEnd; i++) {
                 if (torrentHandle.havePiece(i)) continue;
                 int dist = i - targetPiece;
                 if (dist == 0) {
@@ -688,28 +719,29 @@ public class TorrentEngine {
                 } else if (dist == 1) {
                     setPiecePriorityCached(i, (byte) 7);
                     setPieceDeadlineCached(i, 50);
-                } else if (dist <= 4) {
-                    setPiecePriorityCached(i, (byte) 7);
-                    setPieceDeadlineCached(i, 150 + ((dist - 2) * 100));
-                } else if (dist <= 9) {
+                } else if (dist == 2) {
                     setPiecePriorityCached(i, (byte) 6);
-                    setPieceDeadlineCached(i, 600 + ((dist - 5) * 200));
+                    setPieceDeadlineCached(i, 150);
+                } else if (dist <= 4) {
+                    setPiecePriorityCached(i, (byte) 4);
+                } else if (dist < WINDOW_ACTIVE_PIECES) {
+                    setPiecePriorityCached(i, (byte) 2);
                 } else {
-                    setPiecePriorityCached(i, (byte) 5);
+                    // Ancora de seeds (dist 14..37): mantem seeds conectados sem puxar pecas aleatorias longe!
+                    setPiecePriorityCached(i, (byte) 1);
                 }
             }
 
-            // 2. Fora da janela:
-            //    - ATRAS do cursor (exceto 0..1 e ultima): prioridade 0
-            //    - A FRENTE da janela: prioridade 1 SEMPRE (mantem seeds conectados e quentes!)
+            // 2. Fora do horizonte rolante: prioridade 0 (exceto cabecalho 0..1 e ultima peca MKV Cues).
+            //    Impede completamente pecas aleatorias no meio/fim do filme!
             if (needFullSweep) {
                 for (int i = firstFilePiece; i <= lastFilePiece; i++) {
-                    if (i >= targetPiece && i <= windowEnd) continue;
+                    if (i >= targetPiece && i <= horizonEnd) continue;
                     boolean isHeader = i <= headerEnd;
                     boolean isLast = i == lastFilePiece;
                     if (isHeader || isLast) continue;
                     if (torrentHandle.havePiece(i)) continue;
-                    setPiecePriorityCached(i, i < targetPiece ? (byte) 0 : (byte) 1);
+                    setPiecePriorityCached(i, (byte) 0);
                 }
             } else if (lastAppliedCursor > headerEnd && lastAppliedCursor < targetPiece) {
                 for (int i = Math.max(headerEnd + 1, lastAppliedCursor); i < targetPiece; i++) {

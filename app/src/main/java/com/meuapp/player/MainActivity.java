@@ -705,7 +705,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             modeLabel = "Normal";
         }
         String bufLabel = (s.bufferAheadPieces == 0 && s.windowReadyPieces > 0)
-                ? String.format(Locale.getDefault(), "+0 | jan %d/16", s.windowReadyPieces)
+                ? String.format(Locale.getDefault(), "+0 | jan %d/14", s.windowReadyPieces)
                 : String.format(Locale.getDefault(), "+%d", s.bufferAheadPieces);
         statsText.setText(String.format(
                 Locale.getDefault(),
