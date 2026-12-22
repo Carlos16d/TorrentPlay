@@ -155,7 +155,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("Pronto (Buffer: 10 pecas | Normal: 1-1.5 MB/s | Turbo: 2.6 MB/s)");
+        log("Pronto (Buffer: 12 pecas | Normal: 2 MB/s | Turbo: 2.8 MB/s)");
         reportPreviousCrashIfAny();
     }
 
@@ -244,9 +244,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private void initVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=1500");
-        options.add("--file-caching=500");
-        options.add("--live-caching=800");
+        options.add("--network-caching=1000");
+        options.add("--file-caching=400");
+        options.add("--live-caching=600");
         options.add("--drop-late-frames");
 
         libVLC = new LibVLC(this, options);
@@ -260,7 +260,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 });
             } else if (event.type == MediaPlayer.Event.Buffering) {
                 final float pct = event.getBuffering();
-                handler.post(() -> spinnerBar.setVisibility(pct < 98f ? View.VISIBLE : View.GONE));
+                handler.post(() -> spinnerBar.setVisibility(pct < 90f ? View.VISIBLE : View.GONE));
             } else if (event.type == MediaPlayer.Event.Paused || event.type == MediaPlayer.Event.Stopped || event.type == MediaPlayer.Event.EndReached) {
                 handler.post(() -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             } else if (event.type == MediaPlayer.Event.EncounteredError) {
@@ -414,8 +414,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (vlcPlayer == null || libVLC == null) return;
         Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
         media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=1500");
-        media.addOption(":file-caching=500");
+        media.addOption(":network-caching=1000");
+        media.addOption(":file-caching=400");
         media.addOption(":drop-late-frames");
         if (startMs > 500L) {
             media.addOption(String.format(Locale.US, ":start-time=%.1f", startMs / 1000.0));
