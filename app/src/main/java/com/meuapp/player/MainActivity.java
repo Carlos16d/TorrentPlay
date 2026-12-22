@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("Pronto (Buffer: 14 pecas | Normal: 1.5 MB/s | Turbo: 2.5 MB/s)");
+        log("v1.11 pronto (Janela: 8+5 | Normal: 1.5 MB/s | Turbo: 2.5 MB/s)");
         reportPreviousCrashIfAny();
     }
 
@@ -705,7 +705,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             modeLabel = "Normal";
         }
         String bufLabel = (s.bufferAheadPieces == 0 && s.windowReadyPieces > 0)
-                ? String.format(Locale.getDefault(), "+0 | jan %d/14", s.windowReadyPieces)
+                ? String.format(Locale.getDefault(), "+0 | jan %d/%d", s.windowReadyPieces, s.windowTotalPieces)
                 : String.format(Locale.getDefault(), "+%d", s.bufferAheadPieces);
         statsText.setText(String.format(
                 Locale.getDefault(),
