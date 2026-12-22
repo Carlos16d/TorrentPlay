@@ -119,7 +119,6 @@ public class StreamServer extends NanoHTTPD {
             Response.Status status = hasRange ? Response.Status.PARTIAL_CONTENT : Response.Status.OK;
             Response response = newFixedLengthResponse(status, mimeType, stream, contentLength);
             response.addHeader("Accept-Ranges", "bytes");
-            response.addHeader("Content-Length", String.valueOf(contentLength));
             response.addHeader("Cache-Control", "no-store");
             if (hasRange) {
                 response.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + totalSize);

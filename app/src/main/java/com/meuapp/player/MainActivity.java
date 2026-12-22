@@ -33,6 +33,7 @@ import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
@@ -94,12 +95,19 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     private volatile boolean viewsAttached = false;
     private volatile long pendingSeekDisplayMs = -1L;
     private volatile long pendingSeekExpiresAt = 0L;
+    private volatile long startRequestedAtMs = 0L;
+    private volatile long mediaOpenAtMs = 0L;
+    private volatile long seekRequestedAtMs = 0L;
+    private volatile long seekTargetMs = 0L;
+    private volatile boolean waitingFirstFrame = false;
+    private volatile boolean waitingSeekFrame = false;
 
     private final ExecutorService seekExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger seekGeneration = new AtomicInteger(0);
 
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
-    private final StringBuilder logBuilder = new StringBuilder();
+    private static final int MAX_LOG_LINES = 60;
+    private final ArrayDeque<String> logLines = new ArrayDeque<>();
 
     private final Runnable hideControlsTask = () -> {
         if (playing && controlsVisible && audioScroll.getVisibility() != View.VISIBLE && subtitleScroll.getVisibility() != View.VISIBLE) {
@@ -155,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("Pronto (Buffer: 16 pecas | Normal: 2 MB/s | Turbo: 3.5 MB/s)");
+        log("Pronto (Buffer: 14 pecas | Normal: 1.5 MB/s | Turbo: 2.5 MB/s)");
         reportPreviousCrashIfAny();
     }
 
@@ -255,9 +263,33 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         vlcPlayer.setEventListener(event -> {
             if (event.type == MediaPlayer.Event.Playing) {
                 handler.post(() -> {
-                    spinnerBar.setVisibility(View.GONE);
                     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    if (!waitingFirstFrame && !waitingSeekFrame) {
+                        spinnerBar.setVisibility(View.GONE);
+                    }
                 });
+            } else if (event.type == MediaPlayer.Event.TimeChanged) {
+                final long t = event.getTimeChanged();
+                if (waitingFirstFrame && t > 0L) {
+                    waitingFirstFrame = false;
+                    final float fromOpen = (System.currentTimeMillis() - mediaOpenAtMs) / 1000f;
+                    final float fromStart = startRequestedAtMs > 0L
+                            ? (System.currentTimeMillis() - startRequestedAtMs) / 1000f
+                            : fromOpen;
+                    handler.post(() -> {
+                        spinnerBar.setVisibility(View.GONE);
+                        log(String.format(Locale.getDefault(),
+                                "Reproduzindo! (%.1fs player | %.1fs total)", fromOpen, fromStart));
+                    });
+                } else if (waitingSeekFrame && t > 0L && Math.abs(t - seekTargetMs) <= 25000L) {
+                    waitingSeekFrame = false;
+                    final float seekSec = (System.currentTimeMillis() - seekRequestedAtMs) / 1000f;
+                    handler.post(() -> {
+                        spinnerBar.setVisibility(View.GONE);
+                        log(String.format(Locale.getDefault(),
+                                "Seek pronto em %.1fs -> %s", seekSec, formatDuration(t)));
+                    });
+                }
             } else if (event.type == MediaPlayer.Event.Buffering) {
                 final float pct = event.getBuffering();
                 handler.post(() -> spinnerBar.setVisibility(pct < 90f ? View.VISIBLE : View.GONE));
@@ -265,6 +297,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 handler.post(() -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             } else if (event.type == MediaPlayer.Event.EncounteredError) {
                 handler.post(() -> {
+                    waitingFirstFrame = false;
+                    waitingSeekFrame = false;
                     spinnerBar.setVisibility(View.GONE);
                     log("Erro de reproducao no LibVLC");
                 });
@@ -379,6 +413,10 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         stopPlaybackOnly();
         videoReady = false;
         videoDurationMs = 0L;
+        startRequestedAtMs = System.currentTimeMillis();
+        mediaOpenAtMs = 0L;
+        waitingFirstFrame = false;
+        waitingSeekFrame = false;
 
         startScreen.setVisibility(View.GONE);
         playerScreen.setVisibility(View.VISIBLE);
@@ -397,6 +435,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             return;
         }
         playing = true;
+        mediaOpenAtMs = System.currentTimeMillis();
+        waitingFirstFrame = true;
+        waitingSeekFrame = false;
         btnWatch.setVisibility(View.GONE);
         playerControls.setVisibility(View.VISIBLE);
         btnSkip20.setVisibility(View.VISIBLE);
@@ -406,7 +447,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         attachVideoViews();
         playMediaFromMs(0L);
 
-        log("Reproducao iniciada");
+        float prepSec = startRequestedAtMs > 0L ? (mediaOpenAtMs - startRequestedAtMs) / 1000f : 0f;
+        log(String.format(Locale.getDefault(), "Abrindo player (prep: %.1fs)...", prepSec));
         scheduleHideControls();
     }
 
@@ -459,6 +501,10 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
         pendingSeekDisplayMs = clampedMs;
         pendingSeekExpiresAt = System.currentTimeMillis() + 8000L;
+        seekRequestedAtMs = System.currentTimeMillis();
+        seekTargetMs = clampedMs;
+        waitingFirstFrame = false;
+        waitingSeekFrame = true;
         timeText.setText(formatDuration(clampedMs) + " / " + formatDuration(videoDurationMs));
         seekBar.setProgress((int) Math.min(100, Math.max(0, (clampedMs * 100L) / videoDurationMs)));
         spinnerBar.setVisibility(View.VISIBLE);
@@ -468,6 +514,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             try {
                 vlcPlayer.setTime(clampedMs);
             } catch (Exception e) {
+                waitingSeekFrame = false;
                 log("Erro no seek curto: " + e.getMessage());
             }
             return;
@@ -475,11 +522,11 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
         // Saltos longos (>30s): NAO adivinha peca por regra de tres (VBR erra ate 50+ pecas!).
         // Como a peca 0 e a ultima (Cues MKV) ja estao no disco, reinicia o Media com :start-time
-        // IMEDIATAMENTE: o LibVLC pede a peca exata do keyframe e o Turbo baixa na hora em 3-5s!
+        // IMEDIATAMENTE: o LibVLC pede a peca exata do keyframe e o Turbo baixa na hora!
         seekExecutor.execute(() -> {
             if (gen != seekGeneration.get() || !playing) return;
             torrentEngine.beginFastSeek();
-            log("Seek -> " + formatDuration(clampedMs) + " (indo direto ao keyframe...)");
+            log("Seek -> " + formatDuration(clampedMs) + " (buscando keyframe...)");
 
             handler.post(() -> {
                 if (gen != seekGeneration.get() || !playing || vlcPlayer == null) return;
@@ -560,6 +607,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         } else {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
             logContainer.setVisibility(View.VISIBLE);
+            refreshLogView();
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) playerContainer.getLayoutParams();
             params.weight = 0.40f;
             int marginPx = (int) (12 * getResources().getDisplayMetrics().density);
@@ -656,16 +704,19 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         } else {
             modeLabel = "Normal";
         }
+        String bufLabel = (s.bufferAheadPieces == 0 && s.windowReadyPieces > 0)
+                ? String.format(Locale.getDefault(), "+0 | jan %d/16", s.windowReadyPieces)
+                : String.format(Locale.getDefault(), "+%d", s.bufferAheadPieces);
         statsText.setText(String.format(
                 Locale.getDefault(),
-                "%.2f MB/s · %s · %d peers (%d seeds) · Peca %d/%d (+%d)",
+                "%.2f MB/s · %s · %d peers (%d seeds) · Peca %d/%d (%s)",
                 mbPerSec,
                 modeLabel,
                 s.numPeers,
                 s.numSeeds,
                 s.currentPiece,
                 s.numPieces,
-                s.bufferAheadPieces
+                bufLabel
         ));
 
         // Atualiza a barra de buffer estilo YouTube (secondaryProgress) no SeekBar
@@ -686,14 +737,32 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     }
 
     private void log(String message) {
-        String line = "[" + timeFormat.format(new Date()) + "] " + message + "\n";
-        logBuilder.append(line);
-        handler.post(() -> {
-            if (logText != null) {
-                logText.setText(logBuilder.toString());
+        final String line = "[" + timeFormat.format(new Date()) + "] " + message;
+        synchronized (logLines) {
+            logLines.addLast(line);
+            while (logLines.size() > MAX_LOG_LINES) {
+                logLines.removeFirst();
             }
-            if (logScroll != null) {
-                logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        }
+        refreshLogView();
+    }
+
+    private void refreshLogView() {
+        final String snapshot;
+        synchronized (logLines) {
+            StringBuilder sb = new StringBuilder();
+            for (String item : logLines) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(item);
+            }
+            snapshot = sb.toString();
+        }
+        handler.post(() -> {
+            if (logText != null && logContainer != null && logContainer.getVisibility() == View.VISIBLE) {
+                logText.setText(snapshot);
+                if (logScroll != null) {
+                    logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+                }
             }
         });
     }
