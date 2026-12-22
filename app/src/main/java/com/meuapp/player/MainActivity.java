@@ -455,7 +455,6 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         final long clampedMs = Math.max(0L, Math.min(videoDurationMs, targetMs));
         final long currentMs = Math.max(0L, vlcPlayer.getTime());
         final boolean isFarSeek = Math.abs(clampedMs - currentMs) > 30000L;
-        final long fileSize = torrentEngine.getActiveFileSize();
         final int gen = seekGeneration.incrementAndGet();
 
         pendingSeekDisplayMs = clampedMs;
@@ -474,27 +473,17 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             return;
         }
 
-        // Para saltos longos (>30s): foca as primeiras 5 pecas e reinicia o Media com :start-time
-        // Isso evita o crash nativo (SIGSEGV) do decoder HEVC MediaCodec no setTime()!
+        // Saltos longos (>30s): NAO adivinha peca por regra de tres (VBR erra ate 50+ pecas!).
+        // Como a peca 0 e a ultima (Cues MKV) ja estao no disco, reinicia o Media com :start-time
+        // IMEDIATAMENTE: o LibVLC pede a peca exata do keyframe e o Turbo baixa na hora em 3-5s!
         seekExecutor.execute(() -> {
-            if (fileSize > 0 && videoDurationMs > 0) {
-                long approxByte = (clampedMs * fileSize) / videoDurationMs;
-                int targetPiece = torrentEngine.byteToPiece(approxByte);
-                torrentEngine.focusWindow(targetPiece, true);
-                log("Seek -> peca " + targetPiece + " (carregando primeiras 5...)");
-                // Pre-carrega apenas as 2 primeiras pecas do destino (ja comeca rapido enquanto baixa o resto!)
-                torrentEngine.waitForPiece(targetPiece, 7000L);
-                if (gen != seekGeneration.get() || !playing) return;
-                if (targetPiece + 1 <= torrentEngine.getLastFilePiece()) {
-                    torrentEngine.waitForPiece(targetPiece + 1, 3000L);
-                }
-            }
             if (gen != seekGeneration.get() || !playing) return;
+            torrentEngine.beginFastSeek();
+            log("Seek -> " + formatDuration(clampedMs) + " (indo direto ao keyframe...)");
 
             handler.post(() -> {
                 if (gen != seekGeneration.get() || !playing || vlcPlayer == null) return;
                 try {
-                    torrentEngine.protectSeekRestart(6000L);
                     vlcPlayer.stop();
                     playMediaFromMs(clampedMs);
                 } catch (Exception e) {

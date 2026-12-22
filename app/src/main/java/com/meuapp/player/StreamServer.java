@@ -100,18 +100,22 @@ public class StreamServer extends NanoHTTPD {
         int endPiece = engine.byteToPiece(end);
 
         boolean isHeaderProbe = engine.isHeaderProbeProtected()
-                && startPiece <= engine.getFirstFilePiece() + 1;
+                && startPiece == engine.getFirstFilePiece();
+        boolean isProbe = isFooterProbe || isHeaderProbe;
+        int streamId = -1;
 
-        if (isFooterProbe || isHeaderProbe) {
+        if (isProbe) {
             // Apenas garante cabecalho/rodape sem sequestrar o cursor principal
             engine.boostRange(startPiece, endPiece);
         } else {
-            boolean isRealSeek = Math.abs(startPiece - engine.getCurrentPiece()) > 3;
+            streamId = engine.nextMainStreamId();
+            boolean isRealSeek = startPiece > engine.getFirstFilePiece() + 1
+                    && Math.abs(startPiece - engine.getCurrentPiece()) > 5;
             engine.focusWindow(startPiece, isRealSeek);
         }
 
         try {
-            InputStream stream = new PieceBackedInputStream(file, engine, start, contentLength, isFooterProbe || isHeaderProbe);
+            InputStream stream = new PieceBackedInputStream(file, engine, start, contentLength, isProbe, streamId);
             Response.Status status = hasRange ? Response.Status.PARTIAL_CONTENT : Response.Status.OK;
             Response response = newFixedLengthResponse(status, mimeType, stream, contentLength);
             response.addHeader("Accept-Ranges", "bytes");
@@ -140,17 +144,19 @@ public class StreamServer extends NanoHTTPD {
         private final RandomAccessFile raf;
         private final TorrentEngine engine;
         private final boolean isProbe;
+        private final int streamId;
         private long currentPos;
         private long remaining;
         private int lastPiece = -1;
         private volatile boolean closed = false;
 
-        PieceBackedInputStream(File file, TorrentEngine engine, long start, long length, boolean isProbe) throws IOException {
+        PieceBackedInputStream(File file, TorrentEngine engine, long start, long length, boolean isProbe, int streamId) throws IOException {
             this.raf = new RandomAccessFile(file, "r");
             this.engine = engine;
             this.currentPos = start;
             this.remaining = length;
             this.isProbe = isProbe;
+            this.streamId = streamId;
         }
 
         @Override
@@ -165,20 +171,29 @@ public class StreamServer extends NanoHTTPD {
             if (closed || remaining <= 0 || !engine.isActive()) {
                 return -1;
             }
+            if (!isProbe && streamId >= 0 && streamId != engine.getActiveStreamId()) {
+                return -1;
+            }
 
             int piece = engine.byteToPiece(currentPos);
             if (piece != lastPiece) {
                 if (isProbe) {
                     engine.boostRange(piece, piece + 1);
                 } else {
-                    boolean isJump = (lastPiece != -1 && Math.abs(piece - lastPiece) > 3);
+                    if (streamId != engine.getActiveStreamId()) {
+                        return -1;
+                    }
+                    boolean isJump = (lastPiece != -1 && Math.abs(piece - lastPiece) > 5);
                     engine.focusWindow(piece, isJump);
                 }
                 lastPiece = piece;
             }
 
-            boolean ready = engine.waitForPiece(piece, 20000L);
+            boolean ready = engine.waitForPiece(piece, 20000L, isProbe ? -1 : streamId);
             if (!ready || closed) {
+                return -1;
+            }
+            if (!isProbe && streamId >= 0 && streamId != engine.getActiveStreamId()) {
                 return -1;
             }
 
