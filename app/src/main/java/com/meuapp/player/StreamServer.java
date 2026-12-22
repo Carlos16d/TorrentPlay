@@ -8,15 +8,15 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 
 /**
- * Servidor HTTP Range baseado em NanoHTTPD que guia diretamente o TorrentEngine.
- * Toda vez que o LibVLC pede Range: bytes=START-END (inclusive em seek), o stream:
- * 1) Converte START para a peca exata do torrent.
- * 2) Move a janela deslizante para aquela peca (sem matar conexoes).
- * 3) Aguarda a peca existir de verdade no disco antes de entregar bytes ao VLC.
+ * Servidor HTTP Range baseado em NanoHTTPD que distingue:
+ * - Probes de rodape do MKV/MP4 (ex.: ler Cues no fim do arquivo): apenas da boost temporario
+ *   sem sequestrar o cursor principal de reproducao nem zerar pecas em andamento.
+ * - Fluxo principal / seek real: guia a janela deslizante e bloqueia ate a peca existir no disco.
  */
 public class StreamServer extends NanoHTTPD {
 
     public static final int PORT = 8080;
+    private static final long FOOTER_PROBE_THRESHOLD_BYTES = 4L * 1024L * 1024L;
 
     private final TorrentEngine engine;
     private volatile File videoFile;
@@ -49,7 +49,6 @@ public class StreamServer extends NanoHTTPD {
         String mimeType = resolveMimeType(engine.getVideoFileName());
         String rangeHeader = session.getHeaders().get("range");
 
-        // Suporte a requisicao HEAD (permite ao LibVLC descobrir tamanho e Accept-Ranges rapidamente)
         if (Method.HEAD.equals(session.getMethod())) {
             Response head = newFixedLengthResponse(Response.Status.OK, mimeType, "");
             head.addHeader("Accept-Ranges", "bytes");
@@ -94,16 +93,27 @@ public class StreamServer extends NanoHTTPD {
         }
 
         long contentLength = end - start + 1;
+        boolean isFooterProbe = totalSize > (16L * 1024L * 1024L)
+                && start >= (totalSize - FOOTER_PROBE_THRESHOLD_BYTES);
+
         int startPiece = engine.byteToPiece(start);
-        boolean isSignificantJump = start > 0;
-        engine.focusWindow(startPiece, isSignificantJump);
+        int endPiece = engine.byteToPiece(end);
+
+        if (isFooterProbe) {
+            // Apenas prioriza o rodape (Cues MKV / moov MP4) sem mexer no cursor principal
+            engine.boostRange(startPiece, endPiece);
+        } else {
+            boolean isForwardSeek = start > 0;
+            engine.focusWindow(startPiece, isForwardSeek);
+        }
 
         try {
-            InputStream stream = new PieceBackedInputStream(file, engine, start, contentLength);
+            InputStream stream = new PieceBackedInputStream(file, engine, start, contentLength, isFooterProbe);
             Response.Status status = hasRange ? Response.Status.PARTIAL_CONTENT : Response.Status.OK;
             Response response = newFixedLengthResponse(status, mimeType, stream, contentLength);
             response.addHeader("Accept-Ranges", "bytes");
             response.addHeader("Content-Length", String.valueOf(contentLength));
+            response.addHeader("Cache-Control", "no-store");
             if (hasRange) {
                 response.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + totalSize);
             }
@@ -125,16 +135,18 @@ public class StreamServer extends NanoHTTPD {
     private static class PieceBackedInputStream extends InputStream {
         private final RandomAccessFile raf;
         private final TorrentEngine engine;
+        private final boolean isProbe;
         private long currentPos;
         private long remaining;
         private int lastPiece = -1;
         private volatile boolean closed = false;
 
-        PieceBackedInputStream(File file, TorrentEngine engine, long start, long length) throws IOException {
+        PieceBackedInputStream(File file, TorrentEngine engine, long start, long length, boolean isProbe) throws IOException {
             this.raf = new RandomAccessFile(file, "r");
             this.engine = engine;
             this.currentPos = start;
             this.remaining = length;
+            this.isProbe = isProbe;
         }
 
         @Override
@@ -151,14 +163,17 @@ public class StreamServer extends NanoHTTPD {
             }
 
             int piece = engine.byteToPiece(currentPos);
-            boolean isJump = (lastPiece != -1 && Math.abs(piece - lastPiece) > 2);
             if (piece != lastPiece) {
-                engine.focusWindow(piece, isJump);
+                if (isProbe) {
+                    engine.boostRange(piece, piece + 1);
+                } else {
+                    boolean isJump = (lastPiece != -1 && Math.abs(piece - lastPiece) > 2);
+                    engine.focusWindow(piece, isJump);
+                }
                 lastPiece = piece;
             }
 
-            // Aguarda a peca estar completamente baixada e verificada antes de ler do disco
-            boolean ready = engine.waitForPiece(piece, 20000L);
+            boolean ready = engine.waitForPiece(piece, 25000L);
             if (!ready || closed) {
                 return -1;
             }

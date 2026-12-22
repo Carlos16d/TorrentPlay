@@ -6,8 +6,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -25,6 +23,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
 import org.videolan.libvlc.MediaPlayer;
+import org.videolan.libvlc.util.VLCVideoLayout;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -43,7 +42,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     // Views
     private FrameLayout playerContainer;
     private FrameLayout logContainer;
-    private SurfaceView videoSurface;
+    private VLCVideoLayout videoLayout;
+    private View touchOverlay;
     private TextView timeText;
     private TextView statsText;
     private TextView logText;
@@ -85,7 +85,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     private volatile boolean isFullscreen = false;
     private volatile boolean controlsVisible = false;
     private volatile long videoDurationMs = 0L;
-    private volatile boolean voutAttached = false;
+    private volatile boolean viewsAttached = false;
 
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
     private final StringBuilder logBuilder = new StringBuilder();
@@ -113,7 +113,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                     }
                 }
                 btnPlayPause.setImageResource(
-                        vlcPlayer.isPlaying() ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play
+                        vlcPlayer.isPlaying() ? R.drawable.ic_pause : R.drawable.ic_play
                 );
             }
             handler.postDelayed(this, 1000L);
@@ -138,7 +138,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("Pronto para comecar (Normal: 1-2 MB/s | Turbo: 3-5 MB/s)");
+        log("Pronto (Normal: 1-2.5 MB/s | Turbo: 3-5 MB/s)");
     }
 
     @Override
@@ -160,7 +160,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     private void bindViews() {
         playerContainer = findViewById(R.id.player_container);
         logContainer = findViewById(R.id.log_container);
-        videoSurface = findViewById(R.id.video_surface);
+        videoLayout = findViewById(R.id.video_layout);
+        touchOverlay = findViewById(R.id.touch_overlay);
         timeText = findViewById(R.id.time_text);
         statsText = findViewById(R.id.stats_text);
         logText = findViewById(R.id.log_text);
@@ -191,7 +192,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private void initVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=2500");
+        options.add("--network-caching=3000");
         options.add("--file-caching=1000");
         options.add("--live-caching=1500");
         options.add("--drop-late-frames");
@@ -209,41 +210,15 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 });
             } else if (event.type == MediaPlayer.Event.Buffering) {
-                handler.post(() -> {
-                    if (event.getBuffering() < 98f) {
-                        spinnerBar.setVisibility(View.VISIBLE);
-                    } else {
-                        spinnerBar.setVisibility(View.GONE);
-                    }
-                });
+                final float pct = event.getBuffering();
+                handler.post(() -> spinnerBar.setVisibility(pct < 98f ? View.VISIBLE : View.GONE));
             } else if (event.type == MediaPlayer.Event.Paused || event.type == MediaPlayer.Event.Stopped || event.type == MediaPlayer.Event.EndReached) {
                 handler.post(() -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             } else if (event.type == MediaPlayer.Event.EncounteredError) {
                 handler.post(() -> {
                     spinnerBar.setVisibility(View.GONE);
-                    log("Erro de decodificacao no LibVLC (verifique se o aparelho suporta a resolucao/codec)");
+                    log("Erro de reproducao no LibVLC");
                 });
-            }
-        });
-
-        videoSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override
-            public void surfaceCreated(SurfaceHolder holder) {
-                if (playing && vlcPlayer != null && !voutAttached) {
-                    attachVideoSurface();
-                }
-            }
-
-            @Override
-            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                if (vlcPlayer != null && voutAttached) {
-                    vlcPlayer.getVLCVout().setWindowSize(width, height);
-                }
-            }
-
-            @Override
-            public void surfaceDestroyed(SurfaceHolder holder) {
-                detachVideoSurface();
             }
         });
     }
@@ -254,7 +229,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
         streamServer = new StreamServer(torrentEngine);
         try {
-            streamServer.start(10000, false);
+            streamServer.start(15000, false);
         } catch (IOException e) {
             log("Erro ao iniciar servidor HTTP local: " + e.getMessage());
         }
@@ -282,7 +257,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         btnStop.setOnClickListener(v -> stopAll());
         btnWatch.setOnClickListener(v -> watch());
 
-        videoSurface.setOnClickListener(v -> {
+        touchOverlay.setOnClickListener(v -> {
             if (!playing) return;
             if (audioScroll.getVisibility() == View.VISIBLE || subtitleScroll.getVisibility() == View.VISIBLE) {
                 audioScroll.setVisibility(View.GONE);
@@ -363,31 +338,27 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         btnWatch.setVisibility(View.GONE);
         btnSkip20.setVisibility(View.GONE);
         playerControls.setVisibility(View.GONE);
-        videoSurface.setVisibility(View.GONE);
         statsText.setText("Conectando...");
 
         torrentEngine.start(source);
     }
 
     private void watch() {
-        if (!videoReady || vlcPlayer == null) {
-            log("Aguarde as pecas iniciais ficarem prontas");
+        if (!videoReady || vlcPlayer == null || playing) {
             return;
         }
         playing = true;
         btnWatch.setVisibility(View.GONE);
-        videoSurface.setVisibility(View.VISIBLE);
         playerControls.setVisibility(View.VISIBLE);
         btnSkip20.setVisibility(View.VISIBLE);
         controlsVisible = true;
         spinnerBar.setVisibility(View.VISIBLE);
 
-        attachVideoSurface();
+        attachVideoViews();
 
         Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
-        // second param false = permite fallback de software caso o hardware nao suporte 8K/10-bit
         media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=2500");
+        media.addOption(":network-caching=3000");
         media.addOption(":file-caching=1000");
         media.addOption(":drop-late-frames");
         media.addOption(":skip-frames");
@@ -396,8 +367,28 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         media.release();
         vlcPlayer.play();
 
-        log("Reproducao iniciada via servidor HTTP local");
+        log("Reproducao iniciada");
         scheduleHideControls();
+    }
+
+    private void attachVideoViews() {
+        if (vlcPlayer == null || viewsAttached) return;
+        try {
+            // enableSubtitles = true para legendas MKV Multi-Subs; useTextureView = false (melhor performance HW)
+            vlcPlayer.attachViews(videoLayout, null, true, false);
+            viewsAttached = true;
+        } catch (Exception e) {
+            log("Erro ao anexar player: " + e.getMessage());
+        }
+    }
+
+    private void detachVideoViews() {
+        if (vlcPlayer == null || !viewsAttached) return;
+        try {
+            vlcPlayer.detachViews();
+        } catch (Exception ignored) {
+        }
+        viewsAttached = false;
     }
 
     private void seekRelative(long deltaMs) {
@@ -413,7 +404,6 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (fileSize > 0) {
             long approxByte = (clampedMs * fileSize) / videoDurationMs;
             int targetPiece = torrentEngine.byteToPiece(approxByte);
-            // Ativa janela nova ANTES de desligar as pecas antigas (mantem conexoes vivas)
             torrentEngine.focusWindow(targetPiece, true);
             log("Seek -> peca " + targetPiece);
         }
@@ -431,7 +421,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             } catch (Exception ignored) {
             }
         }
-        detachVideoSurface();
+        detachVideoViews();
     }
 
     private void stopAll() {
@@ -445,7 +435,6 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
         audioScroll.setVisibility(View.GONE);
         subtitleScroll.setVisibility(View.GONE);
-        videoSurface.setVisibility(View.GONE);
         playerControls.setVisibility(View.GONE);
         btnWatch.setVisibility(View.GONE);
         btnSkip20.setVisibility(View.GONE);
@@ -456,26 +445,6 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         startScreen.setVisibility(View.VISIBLE);
 
         log("Parado");
-    }
-
-    private void attachVideoSurface() {
-        if (vlcPlayer == null || voutAttached) return;
-        try {
-            vlcPlayer.getVLCVout().setVideoView(videoSurface);
-            vlcPlayer.getVLCVout().attachViews();
-            voutAttached = true;
-        } catch (Exception e) {
-            log("Erro ao anexar superficie de video: " + e.getMessage());
-        }
-    }
-
-    private void detachVideoSurface() {
-        if (vlcPlayer == null || !voutAttached) return;
-        try {
-            vlcPlayer.getVLCVout().detachViews();
-        } catch (Exception ignored) {
-        }
-        voutAttached = false;
     }
 
     private void toggleControlsVisibility() {
@@ -508,7 +477,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
             logContainer.setVisibility(View.VISIBLE);
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) playerContainer.getLayoutParams();
-            params.weight = 0.38f;
+            params.weight = 0.40f;
             int marginPx = (int) (12 * getResources().getDisplayMetrics().density);
             params.setMargins(marginPx, marginPx, marginPx, marginPx);
             playerContainer.setLayoutParams(params);
@@ -595,13 +564,14 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (torrentEngine == null || !torrentEngine.isActive()) return;
         TorrentEngine.StatsSnapshot s = torrentEngine.getStats();
         float mbPerSec = s.downloadRateBps / 1048576f;
-        String modeLabel = (s.mode == TorrentEngine.BandwidthMode.TURBO) ? "Turbo 3-5 MB/s" : "Normal 1-2 MB/s";
+        String modeLabel = (s.mode == TorrentEngine.BandwidthMode.TURBO) ? "Turbo" : "Normal";
         statsText.setText(String.format(
                 Locale.getDefault(),
-                "%.2f MB/s · %s · %d peers · Peca %d/%d (+%d)",
+                "%.2f MB/s · %s · %d peers (%d seeds) · Peca %d/%d (+%d)",
                 mbPerSec,
                 modeLabel,
                 s.numPeers,
+                s.numSeeds,
                 s.currentPiece,
                 s.numPieces,
                 s.bufferAheadPieces
@@ -642,8 +612,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         videoReady = true;
         handler.post(() -> {
             bufferBar.setVisibility(View.GONE);
-            spinnerBar.setVisibility(View.GONE);
-            btnWatch.setVisibility(View.VISIBLE);
+            // Inicia reproducao imediatamente assim que a peca 0 fica pronta (estilo Stremio)
+            watch();
         });
     }
 
