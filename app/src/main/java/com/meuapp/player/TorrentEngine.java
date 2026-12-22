@@ -162,7 +162,6 @@ public class TorrentEngine {
                 sp.set_int(settings_pack.int_types.active_downloads.swigValue(), 4);
                 sp.set_int(settings_pack.int_types.active_seeds.swigValue(), 2);
                 sp.set_int(settings_pack.int_types.download_rate_limit.swigValue(), BURST_LIMIT_BYTES);
-                sp.set_int(settings_pack.int_types.local_download_rate_limit.swigValue(), BURST_LIMIT_BYTES);
                 sp.set_int(settings_pack.int_types.upload_rate_limit.swigValue(), UPLOAD_LIMIT_BYTES);
                 sp.set_bool(settings_pack.bool_types.rate_limit_ip_overhead.swigValue(), true);
                 sp.set_bool(settings_pack.bool_types.enable_dht.swigValue(), true);
@@ -705,7 +704,6 @@ public class TorrentEngine {
                 session.downloadRateLimit(limit);
                 settings_pack sp = new settings_pack();
                 sp.set_int(settings_pack.int_types.download_rate_limit.swigValue(), limit);
-                sp.set_int(settings_pack.int_types.local_download_rate_limit.swigValue(), limit);
                 session.swig().apply_settings(sp);
             }
             if (torrentHandle != null && torrentHandle.isValid()) {
