@@ -1,0 +1,5 @@
+{
+  "name": "Torrent Stream",
+  "description": "Player de streaming de vídeos por magnet link e arquivo .torrent.",
+  "requestFramePermissions": []
+}

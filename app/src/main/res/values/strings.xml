@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Torrent Stream</string>
+    <string name="bandwidth_hint">Normal: 1–2 MB/s · Turbo: 3–5 MB/s</string>
+    <string name="magnet_hint">Colar magnet link...</string>
+    <string name="btn_start">Iniciar</string>
+    <string name="btn_watch">ASSISTIR</string>
+    <string name="status_ready">Pronto</string>
+    <string name="audio_tracks">Faixas de áudio</string>
+    <string name="subtitles">Legendas</string>
+    <string name="seek_back">Voltar 10s</string>
+    <string name="seek_forward">Avançar 10s</string>
+    <string name="play_pause">Reproduzir ou pausar</string>
+    <string name="fullscreen">Tela cheia</string>
+</resources>
