@@ -155,7 +155,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("Pronto (Buffer: 12 pecas | Normal: 2 MB/s | Turbo: 2.8 MB/s)");
+        log("Pronto (Buffer: 16 pecas | Normal: 2 MB/s | Turbo: 3.5 MB/s)");
         reportPreviousCrashIfAny();
     }
 
