@@ -14,16 +14,16 @@ android {
         versionName '1.1'
     }
 
-    signingConfigs {
-        release {
-            def keystorePath = System.getenv('KEYSTORE_PATH')
-            if (keystorePath != null && !keystorePath.isEmpty()) {
-                storeFile file(keystorePath)
+    def releaseKeystorePath = System.getenv('KEYSTORE_PATH')
+    def hasReleaseKeystore = releaseKeystorePath != null && !releaseKeystorePath.isEmpty()
+
+    if (hasReleaseKeystore) {
+        signingConfigs {
+            release {
+                storeFile file(releaseKeystorePath)
                 storePassword System.getenv('KEYSTORE_PASSWORD')
                 keyAlias System.getenv('KEY_ALIAS')
                 keyPassword System.getenv('KEY_PASSWORD')
-            } else {
-                initWith signingConfigs.debug
             }
         }
     }
@@ -32,7 +32,7 @@ android {
         release {
             minifyEnabled false
             debuggable false
-            signingConfig signingConfigs.release
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
         }
     }
 
