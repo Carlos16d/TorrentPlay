@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Fundo nao carregado -->
+    <item android:id="@android:id/background">
+        <shape android:shape="rectangle">
+            <corners android:radius="3dp" />
+            <solid android:color="#40FFFFFF" />
+            <size android:height="4dp" />
+        </shape>
+    </item>
+
+    <!-- Barra de buffer (estilo YouTube: branco translucido bem visivel) -->
+    <item android:id="@android:id/secondaryProgress">
+        <clip>
+            <shape android:shape="rectangle">
+                <corners android:radius="3dp" />
+                <solid android:color="#B3FFFFFF" />
+                <size android:height="4dp" />
+            </shape>
+        </clip>
+    </item>
+
+    <!-- Progresso reproduzido -->
+    <item android:id="@android:id/progress">
+        <clip>
+            <shape android:shape="rectangle">
+                <corners android:radius="3dp" />
+                <solid android:color="#7C69FF" />
+                <size android:height="4dp" />
+            </shape>
+        </clip>
+    </item>
+</layer-list>

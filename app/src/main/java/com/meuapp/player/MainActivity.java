@@ -92,6 +92,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     private volatile boolean controlsVisible = false;
     private volatile long videoDurationMs = 0L;
     private volatile boolean viewsAttached = false;
+    private volatile long pendingSeekDisplayMs = -1L;
+    private volatile long pendingSeekExpiresAt = 0L;
 
     private final ExecutorService seekExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger seekGeneration = new AtomicInteger(0);
@@ -116,9 +118,14 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 long length = vlcPlayer.getLength();
                 if (length > 0) {
                     videoDurationMs = length;
-                    timeText.setText(formatDuration(time) + " / " + formatDuration(length));
+                    boolean showPending = pendingSeekDisplayMs >= 0 && System.currentTimeMillis() < pendingSeekExpiresAt && time < 1500L;
+                    long displayTime = showPending ? pendingSeekDisplayMs : time;
+                    if (!showPending) {
+                        pendingSeekDisplayMs = -1L;
+                    }
+                    timeText.setText(formatDuration(displayTime) + " / " + formatDuration(length));
                     if (!isTracking) {
-                        seekBar.setProgress((int) Math.min(100, Math.max(0, (time * 100L) / length)));
+                        seekBar.setProgress((int) Math.min(100, Math.max(0, (displayTime * 100L) / length)));
                     }
                 }
                 btnPlayPause.setImageResource(
@@ -148,7 +155,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("Pronto (Normal: 1-1.8 MB/s | Turbo: ate 3.2 MB/s)");
+        log("Pronto (Buffer: 10 pecas | Normal: 1-1.8 MB/s | Turbo: 3.2 MB/s)");
         reportPreviousCrashIfAny();
     }
 
@@ -397,25 +404,30 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         spinnerBar.setVisibility(View.VISIBLE);
 
         attachVideoViews();
-
-        Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
-        media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=2500");
-        media.addOption(":file-caching=800");
-        media.addOption(":drop-late-frames");
-
-        vlcPlayer.setMedia(media);
-        media.release();
-        vlcPlayer.play();
+        playMediaFromMs(0L);
 
         log("Reproducao iniciada");
         scheduleHideControls();
     }
 
+    private void playMediaFromMs(long startMs) {
+        if (vlcPlayer == null || libVLC == null) return;
+        Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
+        media.setHWDecoderEnabled(true, false);
+        media.addOption(":network-caching=2500");
+        media.addOption(":file-caching=800");
+        media.addOption(":drop-late-frames");
+        if (startMs > 500L) {
+            media.addOption(String.format(Locale.US, ":start-time=%.1f", startMs / 1000.0));
+        }
+        vlcPlayer.setMedia(media);
+        media.release();
+        vlcPlayer.play();
+    }
+
     private void attachVideoViews() {
         if (vlcPlayer == null || viewsAttached) return;
         try {
-            // enableSubtitles = true para legendas MKV Multi-Subs; useTextureView = false (melhor performance HW)
             vlcPlayer.attachViews(videoLayout, null, true, false);
             viewsAttached = true;
         } catch (Exception e) {
@@ -441,29 +453,50 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     private void seekToTimeMs(long targetMs) {
         if (vlcPlayer == null || videoDurationMs <= 0 || !playing) return;
         final long clampedMs = Math.max(0L, Math.min(videoDurationMs, targetMs));
+        final long currentMs = Math.max(0L, vlcPlayer.getTime());
+        final boolean isFarSeek = Math.abs(clampedMs - currentMs) > 30000L;
         final long fileSize = torrentEngine.getActiveFileSize();
         final int gen = seekGeneration.incrementAndGet();
 
+        pendingSeekDisplayMs = clampedMs;
+        pendingSeekExpiresAt = System.currentTimeMillis() + 8000L;
         timeText.setText(formatDuration(clampedMs) + " / " + formatDuration(videoDurationMs));
+        seekBar.setProgress((int) Math.min(100, Math.max(0, (clampedMs * 100L) / videoDurationMs)));
         spinnerBar.setVisibility(View.VISIBLE);
 
-        // Executa troca de janela + pre-buffer fora da UI thread antes de mover o LibVLC
-        // (evita travamento e crash do decoder HEVC em saltos longos)
+        // Para saltos curtos (<=30s), usa setTime direto (pecas ja estao no buffer)
+        if (!isFarSeek) {
+            try {
+                vlcPlayer.setTime(clampedMs);
+            } catch (Exception e) {
+                log("Erro no seek curto: " + e.getMessage());
+            }
+            return;
+        }
+
+        // Para saltos longos (>30s): foca as primeiras 5 pecas e reinicia o Media com :start-time
+        // Isso evita o crash nativo (SIGSEGV) do decoder HEVC MediaCodec no setTime()!
         seekExecutor.execute(() -> {
-            int targetPiece = 0;
             if (fileSize > 0 && videoDurationMs > 0) {
                 long approxByte = (clampedMs * fileSize) / videoDurationMs;
-                targetPiece = torrentEngine.byteToPiece(approxByte);
+                int targetPiece = torrentEngine.byteToPiece(approxByte);
                 torrentEngine.focusWindow(targetPiece, true);
-                log("Seek -> peca " + targetPiece + " (preparando...)");
-                torrentEngine.waitForPiece(targetPiece, 8000L);
+                log("Seek -> peca " + targetPiece + " (carregando primeiras 5...)");
+                // Pre-carrega apenas as 2 primeiras pecas do destino (ja comeca rapido enquanto baixa o resto!)
+                torrentEngine.waitForPiece(targetPiece, 7000L);
+                if (gen != seekGeneration.get() || !playing) return;
+                if (targetPiece + 1 <= torrentEngine.getLastFilePiece()) {
+                    torrentEngine.waitForPiece(targetPiece + 1, 3000L);
+                }
             }
             if (gen != seekGeneration.get() || !playing) return;
 
             handler.post(() -> {
                 if (gen != seekGeneration.get() || !playing || vlcPlayer == null) return;
                 try {
-                    vlcPlayer.setTime(clampedMs);
+                    torrentEngine.protectSeekRestart(6000L);
+                    vlcPlayer.stop();
+                    playMediaFromMs(clampedMs);
                 } catch (Exception e) {
                     spinnerBar.setVisibility(View.GONE);
                     log("Erro ao avancar video: " + e.getMessage());
@@ -626,7 +659,14 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (torrentEngine == null || !torrentEngine.isActive()) return;
         TorrentEngine.StatsSnapshot s = torrentEngine.getStats();
         float mbPerSec = s.downloadRateBps / 1048576f;
-        String modeLabel = (s.mode == TorrentEngine.BandwidthMode.TURBO) ? "Turbo" : "Normal";
+        String modeLabel;
+        if (s.mode == TorrentEngine.BandwidthMode.TURBO) {
+            modeLabel = "Turbo";
+        } else if (s.mode == TorrentEngine.BandwidthMode.BUFFER_OK) {
+            modeLabel = "Buffer OK";
+        } else {
+            modeLabel = "Normal";
+        }
         statsText.setText(String.format(
                 Locale.getDefault(),
                 "%.2f MB/s · %s · %d peers (%d seeds) · Peca %d/%d (+%d)",
@@ -638,6 +678,14 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 s.numPieces,
                 s.bufferAheadPieces
         ));
+
+        // Atualiza a barra de buffer estilo YouTube (secondaryProgress) no SeekBar
+        if (seekBar != null && s.numPieces > 1) {
+            int bufferedPct = (int) Math.min(100, Math.max(0, (s.bufferedEndPiece * 100L) / (s.numPieces - 1)));
+            // Garante que a barra de buffer seja visivel mesmo com poucas pecas a frente
+            int minVisible = seekBar.getProgress();
+            seekBar.setSecondaryProgress(Math.max(minVisible, bufferedPct));
+        }
     }
 
     private String formatDuration(long ms) {

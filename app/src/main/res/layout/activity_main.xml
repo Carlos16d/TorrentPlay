@@ -186,11 +186,16 @@
                     <SeekBar
                         android:id="@+id/seek_bar"
                         android:layout_width="0dp"
-                        android:layout_height="22dp"
+                        android:layout_height="24dp"
                         android:layout_weight="1"
-                        android:progressTint="#6C5CE7"
+                        android:max="100"
+                        android:progress="0"
+                        android:secondaryProgress="0"
+                        android:progressDrawable="@drawable/seekbar_progress"
                         android:thumbTint="#FFFFFF"
-                        android:progressBackgroundTint="#44FFFFFF" />
+                        android:splitTrack="false"
+                        android:minHeight="4dp"
+                        android:maxHeight="4dp" />
                 </LinearLayout>
 
                 <LinearLayout

@@ -99,8 +99,11 @@ public class StreamServer extends NanoHTTPD {
         int startPiece = engine.byteToPiece(start);
         int endPiece = engine.byteToPiece(end);
 
-        if (isFooterProbe) {
-            // Apenas prioriza o rodape (Cues MKV / moov MP4) sem mexer no cursor principal
+        boolean isHeaderProbe = engine.isHeaderProbeProtected()
+                && startPiece <= engine.getFirstFilePiece() + 1;
+
+        if (isFooterProbe || isHeaderProbe) {
+            // Apenas garante cabecalho/rodape sem sequestrar o cursor principal
             engine.boostRange(startPiece, endPiece);
         } else {
             boolean isRealSeek = Math.abs(startPiece - engine.getCurrentPiece()) > 3;
@@ -108,7 +111,7 @@ public class StreamServer extends NanoHTTPD {
         }
 
         try {
-            InputStream stream = new PieceBackedInputStream(file, engine, start, contentLength, isFooterProbe);
+            InputStream stream = new PieceBackedInputStream(file, engine, start, contentLength, isFooterProbe || isHeaderProbe);
             Response.Status status = hasRange ? Response.Status.PARTIAL_CONTENT : Response.Status.OK;
             Response response = newFixedLengthResponse(status, mimeType, stream, contentLength);
             response.addHeader("Accept-Ranges", "bytes");
