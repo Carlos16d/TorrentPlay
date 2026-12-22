@@ -103,8 +103,8 @@ public class StreamServer extends NanoHTTPD {
             // Apenas prioriza o rodape (Cues MKV / moov MP4) sem mexer no cursor principal
             engine.boostRange(startPiece, endPiece);
         } else {
-            boolean isForwardSeek = start > 0;
-            engine.focusWindow(startPiece, isForwardSeek);
+            boolean isRealSeek = Math.abs(startPiece - engine.getCurrentPiece()) > 3;
+            engine.focusWindow(startPiece, isRealSeek);
         }
 
         try {
@@ -133,6 +133,7 @@ public class StreamServer extends NanoHTTPD {
     }
 
     private static class PieceBackedInputStream extends InputStream {
+        private final Object rafLock = new Object();
         private final RandomAccessFile raf;
         private final TorrentEngine engine;
         private final boolean isProbe;
@@ -167,13 +168,13 @@ public class StreamServer extends NanoHTTPD {
                 if (isProbe) {
                     engine.boostRange(piece, piece + 1);
                 } else {
-                    boolean isJump = (lastPiece != -1 && Math.abs(piece - lastPiece) > 2);
+                    boolean isJump = (lastPiece != -1 && Math.abs(piece - lastPiece) > 3);
                     engine.focusWindow(piece, isJump);
                 }
                 lastPiece = piece;
             }
 
-            boolean ready = engine.waitForPiece(piece, 25000L);
+            boolean ready = engine.waitForPiece(piece, 20000L);
             if (!ready || closed) {
                 return -1;
             }
@@ -182,8 +183,12 @@ public class StreamServer extends NanoHTTPD {
             long maxReadableInPiece = Math.max(1L, pieceEnd - currentPos);
             int toRead = (int) Math.min(len, Math.min(remaining, maxReadableInPiece));
 
-            raf.seek(currentPos);
-            int read = raf.read(b, off, toRead);
+            int read;
+            synchronized (rafLock) {
+                if (closed) return -1;
+                raf.seek(currentPos);
+                read = raf.read(b, off, toRead);
+            }
             if (read <= 0) {
                 return -1;
             }
@@ -195,8 +200,13 @@ public class StreamServer extends NanoHTTPD {
 
         @Override
         public void close() throws IOException {
-            closed = true;
-            raf.close();
+            synchronized (rafLock) {
+                closed = true;
+                try {
+                    raf.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 }

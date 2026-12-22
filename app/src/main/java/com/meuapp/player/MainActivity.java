@@ -27,12 +27,18 @@ import org.videolan.libvlc.util.VLCVideoLayout;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends AppCompatActivity implements TorrentEngine.EngineListener {
 
@@ -87,6 +93,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     private volatile long videoDurationMs = 0L;
     private volatile boolean viewsAttached = false;
 
+    private final ExecutorService seekExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicInteger seekGeneration = new AtomicInteger(0);
+
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
     private final StringBuilder logBuilder = new StringBuilder();
 
@@ -132,13 +141,49 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         saveDir.mkdirs();
         handler = new Handler(Looper.getMainLooper());
 
+        installCrashLogger();
         initVlc();
         initTorrentCore();
         bindListeners();
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("Pronto (Normal: 1-2.5 MB/s | Turbo: 3-5 MB/s)");
+        log("Pronto (Normal: 1-1.8 MB/s | Turbo: ate 3.2 MB/s)");
+        reportPreviousCrashIfAny();
+    }
+
+    private void installCrashLogger() {
+        final Thread.UncaughtExceptionHandler defaultHandler = Thread.getDefaultUncaughtExceptionHandler();
+        final File crashFile = new File(getExternalFilesDir(null), "last_crash.txt");
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            try (FileWriter fw = new FileWriter(crashFile, false)) {
+                StringWriter sw = new StringWriter();
+                throwable.printStackTrace(new PrintWriter(sw));
+                fw.write(sw.toString());
+            } catch (Exception ignored) {
+            }
+            if (defaultHandler != null) {
+                defaultHandler.uncaughtException(thread, throwable);
+            }
+        });
+    }
+
+    private void reportPreviousCrashIfAny() {
+        File crashFile = new File(getExternalFilesDir(null), "last_crash.txt");
+        if (!crashFile.exists()) return;
+        try {
+            byte[] buf = new byte[(int) Math.min(crashFile.length(), 400)];
+            try (InputStream in = new java.io.FileInputStream(crashFile)) {
+                int n = in.read(buf);
+                if (n > 0) {
+                    String snippet = new String(buf, 0, n).replace("\n", " | ");
+                    log("Ultimo erro salvo: " + snippet);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        //noinspection ResultOfMethodCallIgnored
+        crashFile.delete();
     }
 
     @Override
@@ -192,13 +237,10 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private void initVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=3000");
-        options.add("--file-caching=1000");
-        options.add("--live-caching=1500");
+        options.add("--network-caching=2500");
+        options.add("--file-caching=800");
+        options.add("--live-caching=1000");
         options.add("--drop-late-frames");
-        options.add("--skip-frames");
-        options.add("--clock-jitter=0");
-        options.add("--clock-synchro=0");
 
         libVLC = new LibVLC(this, options);
         vlcPlayer = new MediaPlayer(libVLC);
@@ -229,7 +271,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
         streamServer = new StreamServer(torrentEngine);
         try {
-            streamServer.start(15000, false);
+            streamServer.start(45000, false);
         } catch (IOException e) {
             log("Erro ao iniciar servidor HTTP local: " + e.getMessage());
         }
@@ -358,10 +400,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
         Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
         media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=3000");
-        media.addOption(":file-caching=1000");
+        media.addOption(":network-caching=2500");
+        media.addOption(":file-caching=800");
         media.addOption(":drop-late-frames");
-        media.addOption(":skip-frames");
 
         vlcPlayer.setMedia(media);
         media.release();
@@ -398,21 +439,42 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     }
 
     private void seekToTimeMs(long targetMs) {
-        if (vlcPlayer == null || videoDurationMs <= 0) return;
-        long clampedMs = Math.max(0L, Math.min(videoDurationMs, targetMs));
-        long fileSize = torrentEngine.getActiveFileSize();
-        if (fileSize > 0) {
-            long approxByte = (clampedMs * fileSize) / videoDurationMs;
-            int targetPiece = torrentEngine.byteToPiece(approxByte);
-            torrentEngine.focusWindow(targetPiece, true);
-            log("Seek -> peca " + targetPiece);
-        }
+        if (vlcPlayer == null || videoDurationMs <= 0 || !playing) return;
+        final long clampedMs = Math.max(0L, Math.min(videoDurationMs, targetMs));
+        final long fileSize = torrentEngine.getActiveFileSize();
+        final int gen = seekGeneration.incrementAndGet();
+
+        timeText.setText(formatDuration(clampedMs) + " / " + formatDuration(videoDurationMs));
         spinnerBar.setVisibility(View.VISIBLE);
-        vlcPlayer.setTime(clampedMs);
+
+        // Executa troca de janela + pre-buffer fora da UI thread antes de mover o LibVLC
+        // (evita travamento e crash do decoder HEVC em saltos longos)
+        seekExecutor.execute(() -> {
+            int targetPiece = 0;
+            if (fileSize > 0 && videoDurationMs > 0) {
+                long approxByte = (clampedMs * fileSize) / videoDurationMs;
+                targetPiece = torrentEngine.byteToPiece(approxByte);
+                torrentEngine.focusWindow(targetPiece, true);
+                log("Seek -> peca " + targetPiece + " (preparando...)");
+                torrentEngine.waitForPiece(targetPiece, 8000L);
+            }
+            if (gen != seekGeneration.get() || !playing) return;
+
+            handler.post(() -> {
+                if (gen != seekGeneration.get() || !playing || vlcPlayer == null) return;
+                try {
+                    vlcPlayer.setTime(clampedMs);
+                } catch (Exception e) {
+                    spinnerBar.setVisibility(View.GONE);
+                    log("Erro ao avancar video: " + e.getMessage());
+                }
+            });
+        });
     }
 
     private void stopPlaybackOnly() {
         playing = false;
+        seekGeneration.incrementAndGet();
         handler.removeCallbacks(hideControlsTask);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (vlcPlayer != null) {
@@ -687,6 +749,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             libVLC.release();
             libVLC = null;
         }
+        seekExecutor.shutdownNow();
         super.onDestroy();
     }
 }
