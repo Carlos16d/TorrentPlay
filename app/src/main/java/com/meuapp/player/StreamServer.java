@@ -188,7 +188,7 @@ public class StreamServer extends NanoHTTPD {
                 lastPiece = piece;
             }
 
-            boolean ready = engine.waitForPiece(piece, 35000L, isProbe ? -1 : streamId);
+            boolean ready = engine.waitForPiece(piece, 60000L, isProbe ? -1 : streamId);
             if (!ready || closed) {
                 return -1;
             }

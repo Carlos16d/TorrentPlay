@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.11 pronto (Janela: 8+5 | Normal: 1.5 MB/s | Turbo: 2.5 MB/s)");
+        log("v1.12 pronto (Janela: 10+5 | Normal: 1.5 MB/s | Turbo: 2.5 MB/s)");
         reportPreviousCrashIfAny();
     }
 
@@ -312,7 +312,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
         streamServer = new StreamServer(torrentEngine);
         try {
-            streamServer.start(45000, false);
+            streamServer.start(65000, false);
         } catch (IOException e) {
             log("Erro ao iniciar servidor HTTP local: " + e.getMessage());
         }
