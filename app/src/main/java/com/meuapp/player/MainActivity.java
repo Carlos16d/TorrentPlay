@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.12 pronto (Janela: 10+5 | Normal: 1.5 MB/s | Turbo: 2.5 MB/s)");
+        log("v1.13 pronto (Janela: 10+5 | Normal: 1.5 MB/s | Turbo: 2.65 MB/s | Prefetch: 2 MB)");
         reportPreviousCrashIfAny();
     }
 
@@ -252,9 +252,11 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private void initVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=1000");
-        options.add("--file-caching=400");
-        options.add("--live-caching=600");
+        options.add("--network-caching=400");
+        options.add("--file-caching=200");
+        options.add("--live-caching=300");
+        options.add("--prefetch-buffer-size=2048");
+        options.add("--prefetch-read-size=65536");
         options.add("--drop-late-frames");
 
         libVLC = new LibVLC(this, options);
@@ -456,8 +458,10 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (vlcPlayer == null || libVLC == null) return;
         Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
         media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=1000");
-        media.addOption(":file-caching=400");
+        media.addOption(":network-caching=400");
+        media.addOption(":file-caching=200");
+        media.addOption(":prefetch-buffer-size=2048");
+        media.addOption(":prefetch-read-size=65536");
         media.addOption(":drop-late-frames");
         if (startMs > 500L) {
             media.addOption(String.format(Locale.US, ":start-time=%.1f", startMs / 1000.0));
@@ -523,12 +527,15 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         // Saltos longos (>30s): NAO adivinha peca por regra de tres (VBR erra ate 50+ pecas!).
         // Como a peca 0 e a ultima (Cues MKV) ja estao no disco, reinicia o Media com :start-time
         // IMEDIATAMENTE: o LibVLC pede a peca exata do keyframe e o Turbo baixa na hora!
+        // Cancela a leitura HTTP antiga imediatamente na thread atual (zero atraso!)
+        torrentEngine.nextMainStreamId();
+
         seekExecutor.execute(() -> {
             if (gen != seekGeneration.get() || !playing) return;
             torrentEngine.beginFastSeek();
             log("Seek -> " + formatDuration(clampedMs) + " (buscando keyframe...)");
 
-            handler.post(() -> {
+            handler.postAtFrontOfQueue(() -> {
                 if (gen != seekGeneration.get() || !playing || vlcPlayer == null) return;
                 try {
                     vlcPlayer.stop();
