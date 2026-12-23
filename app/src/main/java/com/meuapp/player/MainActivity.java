@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.13 pronto (Janela: 10+5 | Normal: 1.5 MB/s | Turbo: 2.65 MB/s | Prefetch: 2 MB)");
+        log("v1.14 pronto (Janela: 9+5 | Normal: 1.5 MB/s | Turbo: 2.8 MB/s | Resgate: 0.7s)");
         reportPreviousCrashIfAny();
     }
 
@@ -252,9 +252,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private void initVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=400");
-        options.add("--file-caching=200");
-        options.add("--live-caching=300");
+        options.add("--network-caching=300");
+        options.add("--file-caching=150");
+        options.add("--live-caching=250");
         options.add("--prefetch-buffer-size=2048");
         options.add("--prefetch-read-size=65536");
         options.add("--drop-late-frames");
@@ -458,8 +458,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (vlcPlayer == null || libVLC == null) return;
         Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
         media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=400");
-        media.addOption(":file-caching=200");
+        media.addOption(":network-caching=300");
+        media.addOption(":file-caching=150");
         media.addOption(":prefetch-buffer-size=2048");
         media.addOption(":prefetch-read-size=65536");
         media.addOption(":drop-late-frames");
