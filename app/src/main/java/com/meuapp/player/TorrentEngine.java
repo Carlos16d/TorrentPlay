@@ -92,29 +92,28 @@ public class TorrentEngine {
     }
 
     // Limites reais (considerando overhead TCP/UDP/BitTorrent na barra de status):
-    // Normal ~1.75 MB/s payload -> ~1.8-2.0 MB/s real | Turbo ~2.9 MB/s payload -> ~3.0 MB/s real
+    // Normal ~1.75 MB/s payload -> ~1.8-2.0 MB/s real | Turbo ~3.0 MB/s payload -> ~3.1 MB/s real
     public static final int NORMAL_LIMIT_BYTES = (int) (1.75 * 1024 * 1024); // 1.75 MB/s
-    public static final int BURST_LIMIT_BYTES = (int) (2.9 * 1024 * 1024);   // 2.9 MB/s
+    public static final int BURST_LIMIT_BYTES = (int) (3.0 * 1024 * 1024);   // 3.0 MB/s
     private static final int KEEP_ALIVE_LIMIT_BYTES = 128 * 1024;            // 128 KB/s (mantem seeds quentes)
     private static final int UPLOAD_LIMIT_BYTES = 192 * 1024;                // 192 KB/s
 
-    // Janela estrita 9 + 5 com 4 pecas paralelas quentes (evita gargalo de 1 peca e evita pecas aleatorias):
+    // Pipeline deslizante estrito: 4 pecas paralelas ativas dentro do limite maximo de 9 pecas!
     // - Boot: SOMENTE peca 0 e ultima (MKV Cues) ate ambas terminarem
-    // - Janela de 9 pecas: dist 0..3 baixam em paralelo com deadline escalonado (0/100/250/450ms)
-    //   e dist 4..8 ficam em prio 3 (sem deadline)
-    // - So libera +5 a frente (prio 1) quando dist 0 ja terminou E >= 5 das 9 estao prontas
+    // - Janela: abre NO MAXIMO 4 pecas pendentes por vez (nunca deixa 946..950 ou 23..26 passarem na frente!)
+    // - Assim que qualquer uma das 4 termina, a proxima da fila entra imediatamente (respeitando teto de 9)
+    // - Buffer compacto (2 a 5 pecas): >= 5 -> BUFFER OK (128 KB/s) | <= 3 -> NORMAL | < 2 -> TURBO
     private static final int HEADER_PROTECT_PIECES = 2;
     private static final int CORE_WINDOW_PIECES = 9;
-    private static final int UNLOCK_THRESHOLD = 5;
-    private static final int UNLOCK_BATCH_PIECES = 5;
-    private static final int BUFFER_TARGET_PIECES = 12;
-    private static final int BUFFER_RESUME_PIECES = 7;
-    private static final int BUFFER_TURBO_THRESHOLD = 3;
-    private static final int TURBO_RELAX_PIECES = 5;
-    private static final long BURST_MIN_DURATION_MS = 1500L;
-    private static final long BURST_WAIT_TRIGGER_MS = 250L;
-    private static final long SEEK_LOCKOUT_MS = 3000L;
-    private static final long REANNOUNCE_INTERVAL_MS = 8000L;
+    private static final int ACTIVE_PARALLEL_PIECES = 4;
+    private static final int BUFFER_TARGET_PIECES = 5;
+    private static final int BUFFER_RESUME_PIECES = 3;
+    private static final int BUFFER_TURBO_THRESHOLD = 2;
+    private static final int TURBO_RELAX_PIECES = 3;
+    private static final long BURST_MIN_DURATION_MS = 1400L;
+    private static final long BURST_WAIT_TRIGGER_MS = 350L;
+    private static final long SEEK_LOCKOUT_MS = 2800L;
+    private static final long REANNOUNCE_INTERVAL_MS = 6000L;
 
     private final File saveDir;
     private final EngineListener listener;
@@ -153,6 +152,8 @@ public class TorrentEngine {
     private volatile long seekBoostUntilMs = 0L;
     private volatile long lastReannounceMs = 0L;
     private volatile int activeStreamId = 0;
+    private volatile int finishedPiecesSeq = 0;
+    private volatile int lastRefilledSeq = -1;
 
     public TorrentEngine(File saveDir, EngineListener listener) {
         this.saveDir = saveDir;
@@ -179,6 +180,7 @@ public class TorrentEngine {
                             if (alert instanceof PieceFinishedAlert) {
                                 finishedPiecesQueue.offer(((PieceFinishedAlert) alert).pieceIndex());
                             }
+                            finishedPiecesSeq++;
                             synchronized (pieceMonitor) {
                                 pieceMonitor.notifyAll();
                             }
@@ -189,17 +191,17 @@ public class TorrentEngine {
                 sm.start();
 
                 settings_pack sp = new settings_pack();
-                sp.set_int(settings_pack.int_types.connections_limit.swigValue(), 200);
-                sp.set_int(settings_pack.int_types.connection_speed.swigValue(), 100);
+                sp.set_int(settings_pack.int_types.connections_limit.swigValue(), 250);
+                sp.set_int(settings_pack.int_types.connection_speed.swigValue(), 200);
                 sp.set_int(settings_pack.int_types.active_downloads.swigValue(), 4);
                 sp.set_int(settings_pack.int_types.active_seeds.swigValue(), 2);
                 sp.set_int(settings_pack.int_types.auto_manage_interval.swigValue(), 5);
                 sp.set_int(settings_pack.int_types.download_rate_limit.swigValue(), BURST_LIMIT_BYTES);
                 sp.set_int(settings_pack.int_types.upload_rate_limit.swigValue(), UPLOAD_LIMIT_BYTES);
-                // Ajustes para velocidade real (2.9 MB/s burst / 1.75 MB/s normal), seek rapido e seeds ativos:
+                // Ajustes para velocidade real (3.0 MB/s burst / 1.75 MB/s normal), seek rapido e seeds ativos:
                 sp.set_int(settings_pack.int_types.whole_pieces_threshold.swigValue(), 0);
                 sp.set_int(settings_pack.int_types.request_timeout.swigValue(), 3);
-                sp.set_int(settings_pack.int_types.peer_connect_timeout.swigValue(), 6);
+                sp.set_int(settings_pack.int_types.peer_connect_timeout.swigValue(), 5);
                 sp.set_int(settings_pack.int_types.min_reconnect_time.swigValue(), 2);
                 sp.set_int(settings_pack.int_types.max_failcount.swigValue(), 5);
                 sp.set_int(settings_pack.int_types.request_queue_time.swigValue(), 2);
@@ -727,27 +729,14 @@ public class TorrentEngine {
             if (torrentHandle == null || !torrentHandle.isValid()) return;
 
             int headerEnd = Math.min(lastFilePiece, firstFilePiece + HEADER_PROTECT_PIECES - 1);
-            int coreEnd = Math.min(lastFilePiece, targetPiece + CORE_WINDOW_PIECES - 1);
-            boolean hasHead = torrentHandle.havePiece(targetPiece);
-            int coreDone = countDoneInRangeLocked(targetPiece, coreEnd);
-            // TRAVA ANTI-STARVATION: so libera +5 a frente quando a peca ATUAL (dist 0) ja terminou!
-            boolean unlockedNext = hasHead && (coreDone >= UNLOCK_THRESHOLD);
-            int openEnd = unlockedNext
-                    ? Math.min(lastFilePiece, coreEnd + UNLOCK_BATCH_PIECES)
-                    : coreEnd;
-
-            // Valvula anti-queda de seeds: so estende quando a cabeca ja terminou e toda a janela acabou
-            if (unlockedNext && openEnd < lastFilePiece && countUndownloadedInRangeLocked(targetPiece, openEnd) == 0) {
-                openEnd = Math.min(lastFilePiece, openEnd + UNLOCK_BATCH_PIECES);
-            }
-
+            int windowEnd = Math.min(lastFilePiece, targetPiece + CORE_WINDOW_PIECES - 1);
             boolean needFullSweep = isSeek || lastAppliedCursor == -1 || Math.abs(targetPiece - lastAppliedCursor) >= 6;
 
             if (needFullSweep) {
                 clearDeadlinesAndResetCache();
                 resetAllPiecesToIgnoreLocked();
             } else {
-                // Limpa passado e qualquer sobra alem de openEnd (mantendo 0..1 e ultima se ainda pendentes)
+                // Limpa passado e qualquer sobra alem da janela de 9 (mantendo 0..1 e ultima se ainda pendentes)
                 if (lastAppliedCursor < targetPiece) {
                     for (int i = lastAppliedCursor; i < targetPiece; i++) {
                         if (i <= headerEnd || i == lastFilePiece) continue;
@@ -756,8 +745,8 @@ public class TorrentEngine {
                         }
                     }
                 }
-                if (lastAppliedOpenEnd > openEnd) {
-                    for (int i = openEnd + 1; i <= lastAppliedOpenEnd; i++) {
+                if (lastAppliedOpenEnd > windowEnd) {
+                    for (int i = windowEnd + 1; i <= lastAppliedOpenEnd; i++) {
                         if (i <= headerEnd || i == lastFilePiece) continue;
                         if (!torrentHandle.havePiece(i)) {
                             setPiecePriorityCached(i, (byte) 0);
@@ -778,34 +767,49 @@ public class TorrentEngine {
                 setPieceDeadlineCached(lastFilePiece, 0);
             }
 
-            // Nucleo de 9 pecas com 4 pecas paralelas quentes (dist 0..3):
-            // Mantem 2.9 MB/s saturados em varios seeds sem espalhar banda em 20 pecas!
-            for (int i = targetPiece; i <= openEnd; i++) {
+            // Pipeline deslizante estrito: EXATAMENTE ate 4 pecas pendentes em paralelo dentro das 9!
+            // Evita que pecas distantes (ex: 946..950 / 23..26) terminem antes da peca atual (942 / 18).
+            int activeCount = 0;
+            int highestActive = targetPiece;
+            for (int i = targetPiece; i <= windowEnd; i++) {
                 if (torrentHandle.havePiece(i)) continue;
-                int dist = i - targetPiece;
-                if (dist == 0) {
-                    setPiecePriorityCached(i, (byte) 7);
-                    setPieceDeadlineCached(i, 0);
-                } else if (dist == 1) {
-                    setPiecePriorityCached(i, (byte) 7);
-                    setPieceDeadlineCached(i, 100);
-                } else if (dist == 2) {
-                    setPiecePriorityCached(i, (byte) 6);
-                    setPieceDeadlineCached(i, 250);
-                } else if (dist == 3) {
-                    setPiecePriorityCached(i, (byte) 6);
-                    setPieceDeadlineCached(i, 450);
-                } else if (dist < CORE_WINDOW_PIECES) {
-                    setPiecePriorityCached(i, (byte) 3);
+                if (activeCount < ACTIVE_PARALLEL_PIECES) {
+                    if (activeCount == 0) {
+                        setPiecePriorityCached(i, (byte) 7);
+                        setPieceDeadlineCached(i, 0);
+                    } else if (activeCount == 1) {
+                        setPiecePriorityCached(i, (byte) 7);
+                        setPieceDeadlineCached(i, 80);
+                    } else if (activeCount == 2) {
+                        setPiecePriorityCached(i, (byte) 6);
+                        setPieceDeadlineCached(i, 180);
+                    } else {
+                        setPiecePriorityCached(i, (byte) 6);
+                        setPieceDeadlineCached(i, 300);
+                    }
+                    highestActive = i;
+                    activeCount++;
                 } else {
-                    // Lote +5 liberado (somente apos dist 0 + >=5 das 9): prioridade minima
-                    setPiecePriorityCached(i, (byte) 1);
+                    if (i <= headerEnd || i == lastFilePiece) continue;
+                    setPiecePriorityCached(i, (byte) 0);
+                }
+            }
+
+            // Se TODAS as 9 pecas acabaram (ex: pausado), abre +2 em prioridade 1 para manter seeds vivos
+            if (activeCount == 0 && windowEnd < lastFilePiece) {
+                int extraEnd = Math.min(lastFilePiece, windowEnd + 2);
+                for (int i = windowEnd + 1; i <= extraEnd; i++) {
+                    if (!torrentHandle.havePiece(i)) {
+                        setPiecePriorityCached(i, (byte) 1);
+                        highestActive = i;
+                    }
                 }
             }
 
             lastAppliedCursor = targetPiece;
-            lastAppliedOpenEnd = openEnd;
-            lastUnlockedState = unlockedNext;
+            lastAppliedOpenEnd = Math.max(windowEnd, highestActive);
+            lastUnlockedState = (activeCount == 0);
+            lastRefilledSeq = finishedPiecesSeq;
         }
     }
 
@@ -859,6 +863,10 @@ public class TorrentEngine {
             if (have) {
                 if (notifiedBuffering) listener.onBufferState(false);
                 return true;
+            }
+
+            if (finishedPiecesSeq != lastRefilledSeq) {
+                applyWindow(playbackCursorPiece, false);
             }
 
             long elapsed = System.currentTimeMillis() - startWait;
@@ -950,7 +958,7 @@ public class TorrentEngine {
         if (changed) {
             String label;
             if (targetMode == BandwidthMode.TURBO) {
-                label = "TURBO (ate 2.9 MB/s)";
+                label = "TURBO (ate 3.0 MB/s)";
             } else if (targetMode == BandwidthMode.BUFFER_OK) {
                 label = "BUFFER OK (128 KB/s keep-alive)";
             } else {
@@ -982,21 +990,7 @@ public class TorrentEngine {
 
     private void checkWindowUnlock() {
         if (!active || !metadataReady) return;
-        boolean needRefresh = false;
-        synchronized (torrentLock) {
-            if (torrentHandle == null || !torrentHandle.isValid()) return;
-            if (!torrentHandle.havePiece(playbackCursorPiece)) return;
-            int coreEnd = Math.min(lastFilePiece, playbackCursorPiece + CORE_WINDOW_PIECES - 1);
-            int coreDone = countDoneInRangeLocked(playbackCursorPiece, coreEnd);
-            boolean unlocked = (coreDone >= UNLOCK_THRESHOLD);
-            boolean exhausted = unlocked && lastAppliedOpenEnd >= playbackCursorPiece
-                    && lastAppliedOpenEnd < lastFilePiece
-                    && countUndownloadedInRangeLocked(playbackCursorPiece, lastAppliedOpenEnd) == 0;
-            if ((unlocked && !lastUnlockedState) || exhausted) {
-                needRefresh = true;
-            }
-        }
-        if (needRefresh) {
+        if (finishedPiecesSeq != lastRefilledSeq) {
             applyWindow(playbackCursorPiece, false);
         }
     }

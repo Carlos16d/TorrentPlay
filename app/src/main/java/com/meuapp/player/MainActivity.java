@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.15 pronto (Janela: 9+5 | 4 paralelas | Normal: 1.75 MB/s | Turbo: 2.9 MB/s)");
+        log("v1.16 pronto (4 paralelas / max 9 | Buffer: 2-5 | Normal: 1.75 MB/s | Turbo: 3.0 MB/s)");
         reportPreviousCrashIfAny();
     }
 
@@ -292,10 +292,25 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                         log(String.format(Locale.getDefault(),
                                 "Seek pronto em %.1fs -> %s", seekSec, formatDuration(t)));
                     });
+                } else if (t > 0L && !waitingFirstFrame && !waitingSeekFrame) {
+                    // Garante que o spinner nunca fique preso sobre o video ja reproduzindo!
+                    handler.post(() -> {
+                        if (spinnerBar.getVisibility() == View.VISIBLE) {
+                            spinnerBar.setVisibility(View.GONE);
+                        }
+                    });
                 }
             } else if (event.type == MediaPlayer.Event.Buffering) {
                 final float pct = event.getBuffering();
-                handler.post(() -> spinnerBar.setVisibility(pct < 90f ? View.VISIBLE : View.GONE));
+                handler.post(() -> {
+                    if (waitingFirstFrame || waitingSeekFrame) {
+                        spinnerBar.setVisibility(pct < 90f ? View.VISIBLE : View.GONE);
+                    } else if (pct >= 90f) {
+                        spinnerBar.setVisibility(View.GONE);
+                    } else if (pct < 50f) {
+                        spinnerBar.setVisibility(View.VISIBLE);
+                    }
+                });
             } else if (event.type == MediaPlayer.Event.Paused || event.type == MediaPlayer.Event.Stopped || event.type == MediaPlayer.Event.EndReached) {
                 handler.post(() -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             } else if (event.type == MediaPlayer.Event.EncounteredError) {
@@ -805,7 +820,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     @Override
     public void onBufferState(boolean buffering) {
         handler.post(() -> {
-            if (playing) {
+            // Durante a reproducao, espera de prefetch so acende a barra fina no topo (bufferBar),
+            // nunca o spinner central em cima do video que ja esta tocando!
+            if (waitingFirstFrame || waitingSeekFrame || !playing) {
                 spinnerBar.setVisibility(buffering ? View.VISIBLE : View.GONE);
             }
             bufferBar.setVisibility(buffering ? View.VISIBLE : View.GONE);
