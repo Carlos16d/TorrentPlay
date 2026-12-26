@@ -10,8 +10,8 @@ android {
         applicationId 'com.meuapp.player'
         minSdk 24
         targetSdk 34
-        versionCode 17
-        versionName '1.16'
+        versionCode 18
+        versionName '1.17'
     }
 
     def releaseKeystorePath = System.getenv('KEYSTORE_PATH')

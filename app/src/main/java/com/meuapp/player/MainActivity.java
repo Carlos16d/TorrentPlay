@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.16 pronto (4 paralelas / max 9 | Buffer: 2-5 | Normal: 1.75 MB/s | Turbo: 3.0 MB/s)");
+        log("v1.17 pronto (prefer_tcp | 4 paralelas / max 9 | Buffer: 2-5 | Normal: 1.75 | Turbo: 3.0 MB/s)");
         reportPreviousCrashIfAny();
     }
 

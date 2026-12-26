@@ -154,6 +154,7 @@ public class TorrentEngine {
     private volatile int activeStreamId = 0;
     private volatile int finishedPiecesSeq = 0;
     private volatile int lastRefilledSeq = -1;
+    private volatile boolean startupBurstActive = false;
 
     public TorrentEngine(File saveDir, EngineListener listener) {
         this.saveDir = saveDir;
@@ -207,9 +208,12 @@ public class TorrentEngine {
                 sp.set_int(settings_pack.int_types.request_queue_time.swigValue(), 2);
                 sp.set_int(settings_pack.int_types.max_out_request_queue.swigValue(), 250);
                 sp.set_int(settings_pack.int_types.initial_picker_threshold.swigValue(), 0);
+                // CRITICO no Android Wi-Fi: impede o uTP LEDBAT de frear seeds TCP para ~1.1 MB/s!
+                sp.set_int(settings_pack.int_types.mixed_mode_algorithm.swigValue(),
+                        settings_pack.bandwidth_mixed_algo_t.prefer_tcp.swigValue());
                 sp.set_bool(settings_pack.bool_types.close_redundant_connections.swigValue(), false);
                 sp.set_bool(settings_pack.bool_types.strict_end_game_mode.swigValue(), false);
-                sp.set_bool(settings_pack.bool_types.rate_limit_ip_overhead.swigValue(), true);
+                sp.set_bool(settings_pack.bool_types.rate_limit_ip_overhead.swigValue(), false);
                 sp.set_bool(settings_pack.bool_types.enable_dht.swigValue(), true);
                 sp.set_bool(settings_pack.bool_types.enable_lsd.swigValue(), true);
                 sp.set_bool(settings_pack.bool_types.announce_to_all_trackers.swigValue(), true);
@@ -240,6 +244,7 @@ public class TorrentEngine {
         lastAppliedCursor = -1;
         lastAppliedOpenEnd = -1;
         lastUnlockedState = false;
+        startupBurstActive = true;
         finishedPiecesQueue.clear();
         setBandwidthMode(BandwidthMode.TURBO, "Inicio rapido");
 
@@ -662,6 +667,7 @@ public class TorrentEngine {
      */
     public void onPlaybackStarted() {
         if (!active || !metadataReady) return;
+        startupBurstActive = false;
         seekBoostUntilMs = 0L;
         if (bandwidthMode == BandwidthMode.TURBO && countContiguousAhead() >= TURBO_RELAX_PIECES) {
             setBandwidthMode(BandwidthMode.NORMAL, "Reproducao iniciada");
@@ -899,6 +905,12 @@ public class TorrentEngine {
      */
     private void evaluateBandwidthMode() {
         if (!active || !metadataReady) return;
+        if (startupBurstActive) {
+            if (bandwidthMode != BandwidthMode.TURBO) {
+                setBandwidthMode(BandwidthMode.TURBO, "Inicio rapido");
+            }
+            return;
+        }
         int contiguous = countContiguousAhead();
         boolean inSeekLockout = System.currentTimeMillis() < seekBoostUntilMs;
 
@@ -1103,6 +1115,7 @@ public class TorrentEngine {
         lastAppliedCursor = -1;
         lastAppliedOpenEnd = -1;
         lastUnlockedState = false;
+        startupBurstActive = false;
     }
 
     public void destroy() {

@@ -71,7 +71,7 @@ jobs:
       - name: Publish direct APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.16-${{ github.run_number }}
+          tag_name: v1.17-${{ github.run_number }}
           name: Torrent Stream Release #${{ github.run_number }}
           body: APK release compilado automaticamente pelo GitHub Actions.
           make_latest: true
