@@ -133,7 +133,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                     }
                     timeText.setText(formatDuration(displayTime) + " / " + formatDuration(length));
                     if (!isTracking) {
-                        seekBar.setProgress((int) Math.min(100, Math.max(0, (displayTime * 100L) / length)));
+                        seekBar.setProgress((int) Math.min(1000, Math.max(0, (displayTime * 1000L) / length)));
                     }
                 }
                 btnPlayPause.setImageResource(
@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.14 pronto (Janela: 9+5 | Normal: 1.5 MB/s | Turbo: 2.8 MB/s | Resgate: 0.7s)");
+        log("v1.15 pronto (Janela: 9+5 | 4 paralelas | Normal: 1.75 MB/s | Turbo: 2.9 MB/s)");
         reportPreviousCrashIfAny();
     }
 
@@ -252,9 +252,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private void initVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=300");
-        options.add("--file-caching=150");
-        options.add("--live-caching=250");
+        options.add("--network-caching=400");
+        options.add("--file-caching=200");
+        options.add("--live-caching=300");
         options.add("--prefetch-buffer-size=2048");
         options.add("--prefetch-read-size=65536");
         options.add("--drop-late-frames");
@@ -274,6 +274,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 final long t = event.getTimeChanged();
                 if (waitingFirstFrame && t > 0L) {
                     waitingFirstFrame = false;
+                    if (torrentEngine != null) torrentEngine.onPlaybackStarted();
                     final float fromOpen = (System.currentTimeMillis() - mediaOpenAtMs) / 1000f;
                     final float fromStart = startRequestedAtMs > 0L
                             ? (System.currentTimeMillis() - startRequestedAtMs) / 1000f
@@ -389,7 +390,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 if (fromUser) {
                     targetPercent = progress;
                     if (videoDurationMs > 0) {
-                        timeText.setText(formatDuration((videoDurationMs * progress) / 100L) + " / " + formatDuration(videoDurationMs));
+                        timeText.setText(formatDuration((videoDurationMs * progress) / 1000L) + " / " + formatDuration(videoDurationMs));
                     }
                 }
             }
@@ -404,7 +405,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             public void onStopTrackingTouch(SeekBar s) {
                 isTracking = false;
                 if (vlcPlayer != null && videoDurationMs > 0) {
-                    seekToTimeMs((videoDurationMs * targetPercent) / 100L);
+                    seekToTimeMs((videoDurationMs * targetPercent) / 1000L);
                 }
                 scheduleHideControls();
             }
@@ -458,8 +459,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (vlcPlayer == null || libVLC == null) return;
         Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
         media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=300");
-        media.addOption(":file-caching=150");
+        media.addOption(":network-caching=400");
+        media.addOption(":file-caching=200");
         media.addOption(":prefetch-buffer-size=2048");
         media.addOption(":prefetch-read-size=65536");
         media.addOption(":drop-late-frames");
@@ -510,7 +511,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         waitingFirstFrame = false;
         waitingSeekFrame = true;
         timeText.setText(formatDuration(clampedMs) + " / " + formatDuration(videoDurationMs));
-        seekBar.setProgress((int) Math.min(100, Math.max(0, (clampedMs * 100L) / videoDurationMs)));
+        seekBar.setProgress((int) Math.min(1000, Math.max(0, (clampedMs * 1000L) / videoDurationMs)));
         spinnerBar.setVisibility(View.VISIBLE);
 
         // Para saltos curtos (<=30s), usa setTime direto (pecas ja estao no buffer)
@@ -726,12 +727,11 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 bufLabel
         ));
 
-        // Atualiza a barra de buffer estilo YouTube (secondaryProgress) no SeekBar
+        // Atualiza a barra de buffer estilo YouTube (secondaryProgress) no SeekBar (escala 0..1000)
         if (seekBar != null && s.numPieces > 1) {
-            int bufferedPct = (int) Math.min(100, Math.max(0, (s.bufferedEndPiece * 100L) / (s.numPieces - 1)));
-            // Garante que a barra de buffer seja visivel mesmo com poucas pecas a frente
+            int bufferedPos = (int) Math.min(1000, Math.max(0, (s.bufferedEndPiece * 1000L) / (s.numPieces - 1)));
             int minVisible = seekBar.getProgress();
-            seekBar.setSecondaryProgress(Math.max(minVisible, bufferedPct));
+            seekBar.setSecondaryProgress(Math.max(minVisible, bufferedPos));
         }
     }
 

@@ -4,7 +4,7 @@
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
             <corners android:radius="3dp" />
-            <solid android:color="#40FFFFFF" />
+            <solid android:color="#2EFFFFFF" />
             <size android:height="4dp" />
         </shape>
     </item>
@@ -14,7 +14,7 @@
         <clip>
             <shape android:shape="rectangle">
                 <corners android:radius="3dp" />
-                <solid android:color="#B3FFFFFF" />
+                <solid android:color="#CCFFFFFF" />
                 <size android:height="4dp" />
             </shape>
         </clip>
