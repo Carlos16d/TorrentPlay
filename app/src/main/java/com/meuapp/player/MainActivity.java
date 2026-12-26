@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.18 pronto (Turbo 5.0 MB/s / 16 pecas | Boost 2.8 MB/s | Normal 1.7 MB/s | Buffer real)");
+        log("v1.19 pronto (Seek 6 pecas | Turbo 5.0 / 10 | Boost 2.8 / 9 | Normal 1.7 / 8 | Buffer real)");
         reportPreviousCrashIfAny();
     }
 
@@ -286,6 +286,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                     });
                 } else if (waitingSeekFrame && t > 0L && Math.abs(t - seekTargetMs) <= 25000L) {
                     waitingSeekFrame = false;
+                    if (torrentEngine != null) torrentEngine.onSeekCompleted();
                     final float seekSec = (System.currentTimeMillis() - seekRequestedAtMs) / 1000f;
                     handler.post(() -> {
                         spinnerBar.setVisibility(View.GONE);
@@ -731,9 +732,15 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         } else {
             modeLabel = "Normal";
         }
-        String bufLabel = (s.bufferAheadPieces == 0 && s.windowReadyPieces > 0)
-                ? String.format(Locale.getDefault(), "+0 | jan %d/%d", s.windowReadyPieces, s.windowTotalPieces)
-                : String.format(Locale.getDefault(), "+%d", s.bufferAheadPieces);
+        String bufLabel;
+        if (s.bufferAheadPieces > 0) {
+            int endPiece = Math.min(s.numPieces - 1, s.currentPiece + s.bufferAheadPieces);
+            bufLabel = String.format(Locale.getDefault(), "+%d: %d..%d", s.bufferAheadPieces, s.currentPiece, endPiece);
+        } else if (s.windowReadyPieces > 0) {
+            bufLabel = String.format(Locale.getDefault(), "+0 | jan %d/%d", s.windowReadyPieces, s.windowTotalPieces);
+        } else {
+            bufLabel = "+0";
+        }
         statsText.setText(String.format(
                 Locale.getDefault(),
                 "%.2f MB/s · %s · %d peers (%d seeds) · Peca %d/%d (%s)",
@@ -746,12 +753,17 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 bufLabel
         ));
 
-        // Ancora a barra de buffer diretamente no thumb usando apenas as pecas contiguas reais a frente!
-        // Corrige o bug em MKVs VBR onde (bufferedEndPiece / numPieces) saltava minutos a frente com (+0).
+        // Ancora a barra de buffer no thumb real (sem salto falso em VBR MKV) e garante visibilidade
+        // alem do raio do thumb branco quando ha >= 1 peca contigua pronta a frente!
         if (seekBar != null && !isTracking && s.numPieces > 1) {
             int cur = seekBar.getProgress();
-            int ahead = (int) Math.min(1000, (s.bufferAheadPieces * 1000L) / Math.max(1, s.numPieces - 1));
-            seekBar.setSecondaryProgress(s.bufferAheadPieces > 0 ? Math.min(1000, cur + ahead) : cur);
+            if (s.bufferAheadPieces > 0) {
+                int realAhead = (int) Math.min(1000, (s.bufferAheadPieces * 1000L) / Math.max(1, s.numPieces - 1));
+                int visibleAhead = Math.max(realAhead, Math.min(60, 22 + s.bufferAheadPieces * 3));
+                seekBar.setSecondaryProgress(Math.min(1000, cur + visibleAhead));
+            } else {
+                seekBar.setSecondaryProgress(cur);
+            }
         }
     }
 
