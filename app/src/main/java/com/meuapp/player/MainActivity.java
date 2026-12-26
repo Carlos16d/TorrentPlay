@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.17 pronto (prefer_tcp | 4 paralelas / max 9 | Buffer: 2-5 | Normal: 1.75 | Turbo: 3.0 MB/s)");
+        log("v1.18 pronto (Turbo 5.0 MB/s / 16 pecas | Boost 2.8 MB/s | Normal 1.7 MB/s | Buffer real)");
         reportPreviousCrashIfAny();
     }
 
@@ -252,10 +252,10 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private void initVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=400");
-        options.add("--file-caching=200");
-        options.add("--live-caching=300");
-        options.add("--prefetch-buffer-size=2048");
+        options.add("--network-caching=600");
+        options.add("--file-caching=250");
+        options.add("--live-caching=400");
+        options.add("--prefetch-buffer-size=4096");
         options.add("--prefetch-read-size=65536");
         options.add("--drop-late-frames");
 
@@ -474,9 +474,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (vlcPlayer == null || libVLC == null) return;
         Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
         media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=400");
-        media.addOption(":file-caching=200");
-        media.addOption(":prefetch-buffer-size=2048");
+        media.addOption(":network-caching=600");
+        media.addOption(":file-caching=250");
+        media.addOption(":prefetch-buffer-size=4096");
         media.addOption(":prefetch-read-size=65536");
         media.addOption(":drop-late-frames");
         if (startMs > 500L) {
@@ -526,7 +526,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         waitingFirstFrame = false;
         waitingSeekFrame = true;
         timeText.setText(formatDuration(clampedMs) + " / " + formatDuration(videoDurationMs));
-        seekBar.setProgress((int) Math.min(1000, Math.max(0, (clampedMs * 1000L) / videoDurationMs)));
+        int targetProgress = (int) Math.min(1000, Math.max(0, (clampedMs * 1000L) / videoDurationMs));
+        seekBar.setProgress(targetProgress);
+        seekBar.setSecondaryProgress(targetProgress);
         spinnerBar.setVisibility(View.VISIBLE);
 
         // Para saltos curtos (<=30s), usa setTime direto (pecas ja estao no buffer)
@@ -722,6 +724,8 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         String modeLabel;
         if (s.mode == TorrentEngine.BandwidthMode.TURBO) {
             modeLabel = "Turbo";
+        } else if (s.mode == TorrentEngine.BandwidthMode.BOOST) {
+            modeLabel = "Boost";
         } else if (s.mode == TorrentEngine.BandwidthMode.BUFFER_OK) {
             modeLabel = "Buffer OK";
         } else {
@@ -742,11 +746,12 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 bufLabel
         ));
 
-        // Atualiza a barra de buffer estilo YouTube (secondaryProgress) no SeekBar (escala 0..1000)
-        if (seekBar != null && s.numPieces > 1) {
-            int bufferedPos = (int) Math.min(1000, Math.max(0, (s.bufferedEndPiece * 1000L) / (s.numPieces - 1)));
-            int minVisible = seekBar.getProgress();
-            seekBar.setSecondaryProgress(Math.max(minVisible, bufferedPos));
+        // Ancora a barra de buffer diretamente no thumb usando apenas as pecas contiguas reais a frente!
+        // Corrige o bug em MKVs VBR onde (bufferedEndPiece / numPieces) saltava minutos a frente com (+0).
+        if (seekBar != null && !isTracking && s.numPieces > 1) {
+            int cur = seekBar.getProgress();
+            int ahead = (int) Math.min(1000, (s.bufferAheadPieces * 1000L) / Math.max(1, s.numPieces - 1));
+            seekBar.setSecondaryProgress(s.bufferAheadPieces > 0 ? Math.min(1000, cur + ahead) : cur);
         }
     }
 
