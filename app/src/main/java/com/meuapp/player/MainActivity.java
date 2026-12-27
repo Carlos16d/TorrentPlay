@@ -108,7 +108,30 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
     private static final int MAX_LOG_LINES = 60;
+    private static final long LOG_REFRESH_MIN_INTERVAL_MS = 700L;
     private final ArrayDeque<String> logLines = new ArrayDeque<>();
+    private volatile boolean logRefreshPending = false;
+    private volatile long lastLogRefreshMs = 0L;
+    private final Runnable flushLogUiTask = () -> {
+        logRefreshPending = false;
+        lastLogRefreshMs = System.currentTimeMillis();
+        if (logText == null || logContainer == null || logContainer.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        final String snapshot;
+        synchronized (logLines) {
+            StringBuilder sb = new StringBuilder();
+            for (String item : logLines) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(item);
+            }
+            snapshot = sb.toString();
+        }
+        logText.setText(snapshot);
+        if (logScroll != null) {
+            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    };
 
     private final Runnable hideControlsTask = () -> {
         if (playing && controlsVisible && audioScroll.getVisibility() != View.VISIBLE && subtitleScroll.getVisibility() != View.VISIBLE) {
@@ -164,7 +187,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.21 pronto (piece_timeout=2s | boost=100 | Seek 5 pecas | Turbo 5.0 / 12 | Buffer YouTube real)");
+        log("v1.22 pronto (Gate 20 pecas 90% | Seek 3->5 | Turbo 3.0 / Playback 1.5-2.0 | Zero spinner no video)");
         reportPreviousCrashIfAny();
     }
 
@@ -305,12 +328,12 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
             } else if (event.type == MediaPlayer.Event.Buffering) {
                 final float pct = event.getBuffering();
                 handler.post(() -> {
+                    // Spinner central APENAS antes do primeiro frame ou durante seek!
+                    // Nunca interrompe visualmente o video que ja esta reproduzindo.
                     if (waitingFirstFrame || waitingSeekFrame) {
                         spinnerBar.setVisibility(pct < 90f ? View.VISIBLE : View.GONE);
-                    } else if (pct >= 90f) {
+                    } else if (spinnerBar.getVisibility() == View.VISIBLE) {
                         spinnerBar.setVisibility(View.GONE);
-                    } else if (pct < 50f) {
-                        spinnerBar.setVisibility(View.VISIBLE);
                     }
                 });
             } else if (event.type == MediaPlayer.Event.Paused || event.type == MediaPlayer.Event.Stopped || event.type == MediaPlayer.Event.EndReached) {
@@ -797,23 +820,15 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     }
 
     private void refreshLogView() {
-        final String snapshot;
-        synchronized (logLines) {
-            StringBuilder sb = new StringBuilder();
-            for (String item : logLines) {
-                if (sb.length() > 0) sb.append('\n');
-                sb.append(item);
-            }
-            snapshot = sb.toString();
+        if (handler == null) return;
+        if (logContainer != null && logContainer.getVisibility() != View.VISIBLE) {
+            return;
         }
-        handler.post(() -> {
-            if (logText != null && logContainer != null && logContainer.getVisibility() == View.VISIBLE) {
-                logText.setText(snapshot);
-                if (logScroll != null) {
-                    logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
-                }
-            }
-        });
+        if (logRefreshPending) return;
+        long sinceLast = System.currentTimeMillis() - lastLogRefreshMs;
+        long delay = sinceLast >= LOG_REFRESH_MIN_INTERVAL_MS ? 0L : (LOG_REFRESH_MIN_INTERVAL_MS - sinceLast);
+        logRefreshPending = true;
+        handler.postDelayed(flushLogUiTask, delay);
     }
 
     // ==================== EngineListener ====================
@@ -891,6 +906,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     protected void onDestroy() {
         handler.removeCallbacks(uiTicker);
         handler.removeCallbacks(hideControlsTask);
+        handler.removeCallbacks(flushLogUiTask);
         stopPlaybackOnly();
         if (streamServer != null) {
             streamServer.stop();
