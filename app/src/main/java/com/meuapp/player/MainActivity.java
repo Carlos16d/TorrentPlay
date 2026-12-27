@@ -187,7 +187,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.22 pronto (Gate 20 pecas 90% | Seek 3->5 | Turbo 3.0 / Playback 1.5-2.0 | Zero spinner no video)");
+        log("v1.23 pronto (UDP/uTP otimizado | 500 peers | Seek travado 3 pecas | Buffer OK 512 KB/s)");
         reportPreviousCrashIfAny();
     }
 

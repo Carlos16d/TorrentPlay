@@ -93,40 +93,40 @@ public class TorrentEngine {
     }
 
     // Limites estritos solicitados:
-    // - TURBO (inicio / seek / stall real): MAX 3.0 MB/s
+    // - TURBO (inicio / seek): MAX 3.0 MB/s
     // - BOOST (reproducao com buffer baixo): MAX 2.0 MB/s
     // - NORMAL (reproducao estavel): 1.5 MB/s (sempre entre 1 e 2 MB/s!)
-    // - BUFFER_OK (buffer cheio >= 10 pecas): 128 KB/s keep-alive
+    // - BUFFER_OK (buffer cheio >= 12 pecas): 512 KB/s (mantem seeds TCP/uTP quentes para seek rapido!)
     public static final int NORMAL_LIMIT_BYTES = (int) (1.5 * 1024 * 1024);  // 1.5 MB/s
     public static final int BOOST_LIMIT_BYTES = (int) (2.0 * 1024 * 1024);   // 2.0 MB/s
     public static final int BURST_LIMIT_BYTES = (int) (3.0 * 1024 * 1024);   // 3.0 MB/s
-    private static final int KEEP_ALIVE_LIMIT_BYTES = 128 * 1024;            // 128 KB/s
+    private static final int KEEP_ALIVE_LIMIT_BYTES = 512 * 1024;            // 512 KB/s
     private static final int UPLOAD_LIMIT_BYTES = 256 * 1024;                // 256 KB/s
 
     // Limites de alcance estrito:
     // - Gate inicial: apenas pecas 0..19 (20 pecas) + ultima (MKV Cues); so libera >= 20 com >= 90% (18/20)
-    // - Seek: comeca com 3 pecas exatas; so expande ate 5 se < 2.2 MB/s apos 0.9s
+    // - Seek: TRAVADO em exatamente 3 pecas (target..target+2) — sem ampliar para 5!
     private static final int HEADER_PROTECT_PIECES = 2;
     private static final int STARTUP_GATE_PIECES = 20;
     private static final int BOOT_INITIAL_CONCURRENCY = 4;
     private static final int BOOT_RATE_TARGET_BPS = (int) (2.6 * 1024 * 1024);
     private static final int SEEK_BASE_PIECES = 3;
-    private static final int SEEK_MAX_PIECES = 5;
+    private static final int SEEK_MAX_PIECES = 3;
     private static final int SEEK_RATE_TARGET_BPS = (int) (2.2 * 1024 * 1024);
     private static final long SEEK_EXPAND_AFTER_MS = 900L;
     private static final int NORMAL_WINDOW_PIECES = 8;
     private static final int BOOST_WINDOW_PIECES = 10;
     private static final int TURBO_WINDOW_PIECES = 10;
-    private static final int BUFFER_TARGET_PIECES = 10;
-    private static final int BUFFER_RESUME_PIECES = 7;
+    private static final int BUFFER_TARGET_PIECES = 12;
+    private static final int BUFFER_RESUME_PIECES = 8;
     private static final int NORMAL_STABLE_PIECES = 5;
     private static final int BUFFER_BOOST_THRESHOLD = 4;
     private static final long BURST_MIN_DURATION_MS = 1200L;
     private static final long BURST_WAIT_TRIGGER_MS = 600L;
     private static final long SEEK_LOCKOUT_MS = 2500L;
     private static final long SEEK_BURST_MAX_MS = 12000L;
-    private static final long REANNOUNCE_INTERVAL_MS = 12000L;
-    private static final int REANNOUNCE_MIN_SEEDS = 8;
+    private static final long REANNOUNCE_INTERVAL_MS = 15000L;
+    private static final int REANNOUNCE_MIN_SEEDS = 30;
     private static final long CONCURRENCY_STEP_MS = 600L;
 
     private final File saveDir;
@@ -225,34 +225,46 @@ public class TorrentEngine {
                 sm.start();
 
                 settings_pack sp = new settings_pack();
-                sp.set_int(settings_pack.int_types.connections_limit.swigValue(), 300);
-                sp.set_int(settings_pack.int_types.connection_speed.swigValue(), 300);
+                sp.set_int(settings_pack.int_types.connections_limit.swigValue(), 500);
+                sp.set_int(settings_pack.int_types.connection_speed.swigValue(), 400);
+                sp.set_int(settings_pack.int_types.max_peerlist_size.swigValue(), 6000);
+                sp.set_int(settings_pack.int_types.peer_turnover.swigValue(), 0);
                 sp.set_int(settings_pack.int_types.active_downloads.swigValue(), 4);
                 sp.set_int(settings_pack.int_types.active_seeds.swigValue(), 2);
                 sp.set_int(settings_pack.int_types.auto_manage_interval.swigValue(), 5);
                 sp.set_int(settings_pack.int_types.download_rate_limit.swigValue(), BURST_LIMIT_BYTES);
                 sp.set_int(settings_pack.int_types.upload_rate_limit.swigValue(), UPLOAD_LIMIT_BYTES);
-                // Pipeline equilibrado:
-                // - allowed_fast_set_size=0: bloqueia anuncios BEP 6 de pecas aleatorias (ex: 108/509/690/882)
-                // - request_timeout=3 / piece_timeout=5: 4x mais rapido que o padrao (20s), sem derrubar seeds bons!
-                // - torrent_connect_boost=100: conecta em massa na resposta do tracker
+                // Pipeline + UDP/uTP otimizado para Android Wi-Fi:
+                // - allowed_fast_set_size=0: bloqueia anuncios BEP 6 de pecas aleatorias
+                // - peer_proportional: equilibrio justo entre TCP e UDP/uTP (nao sufoca seeds uTP atras de NAT!)
+                // - recv/send_socket_buffer_size (2MB / 1MB) + utp_target_delay=200ms: evita perda de pacotes UDP
                 sp.set_int(settings_pack.int_types.allowed_fast_set_size.swigValue(), 0);
                 sp.set_int(settings_pack.int_types.whole_pieces_threshold.swigValue(), 0);
                 sp.set_int(settings_pack.int_types.request_timeout.swigValue(), 3);
                 sp.set_int(settings_pack.int_types.piece_timeout.swigValue(), 5);
-                sp.set_int(settings_pack.int_types.torrent_connect_boost.swigValue(), 100);
+                sp.set_int(settings_pack.int_types.torrent_connect_boost.swigValue(), 150);
                 sp.set_int(settings_pack.int_types.peer_connect_timeout.swigValue(), 6);
                 sp.set_int(settings_pack.int_types.min_reconnect_time.swigValue(), 2);
                 sp.set_int(settings_pack.int_types.max_failcount.swigValue(), 6);
                 sp.set_int(settings_pack.int_types.request_queue_time.swigValue(), 2);
                 sp.set_int(settings_pack.int_types.max_out_request_queue.swigValue(), 500);
                 sp.set_int(settings_pack.int_types.initial_picker_threshold.swigValue(), 0);
-                // CRITICO no Android Wi-Fi: impede o uTP LEDBAT de frear seeds TCP para ~1.1 MB/s!
+                sp.set_int(settings_pack.int_types.utp_target_delay.swigValue(), 200);
+                sp.set_int(settings_pack.int_types.utp_connect_timeout.swigValue(), 2000);
+                sp.set_int(settings_pack.int_types.recv_socket_buffer_size.swigValue(), 2 * 1024 * 1024);
+                sp.set_int(settings_pack.int_types.send_socket_buffer_size.swigValue(), 1 * 1024 * 1024);
                 sp.set_int(settings_pack.int_types.mixed_mode_algorithm.swigValue(),
-                        settings_pack.bandwidth_mixed_algo_t.prefer_tcp.swigValue());
+                        settings_pack.bandwidth_mixed_algo_t.peer_proportional.swigValue());
                 sp.set_bool(settings_pack.bool_types.close_redundant_connections.swigValue(), false);
                 sp.set_bool(settings_pack.bool_types.strict_end_game_mode.swigValue(), false);
+                sp.set_bool(settings_pack.bool_types.prioritize_partial_pieces.swigValue(), false);
                 sp.set_bool(settings_pack.bool_types.rate_limit_ip_overhead.swigValue(), false);
+                sp.set_bool(settings_pack.bool_types.enable_outgoing_utp.swigValue(), true);
+                sp.set_bool(settings_pack.bool_types.enable_incoming_utp.swigValue(), true);
+                sp.set_bool(settings_pack.bool_types.enable_outgoing_tcp.swigValue(), true);
+                sp.set_bool(settings_pack.bool_types.enable_incoming_tcp.swigValue(), true);
+                sp.set_bool(settings_pack.bool_types.enable_upnp.swigValue(), true);
+                sp.set_bool(settings_pack.bool_types.enable_natpmp.swigValue(), true);
                 sp.set_bool(settings_pack.bool_types.enable_dht.swigValue(), true);
                 sp.set_bool(settings_pack.bool_types.enable_lsd.swigValue(), true);
                 sp.set_bool(settings_pack.bool_types.announce_to_all_trackers.swigValue(), true);
@@ -331,7 +343,7 @@ public class TorrentEngine {
             // DEFAULT_DONT_DOWNLOAD evita a corrida de prioridade 4 antes dos metadados chegarem!
             // Todos os peers continuam conectados e nenhuma peca aleatoria baixa antes da hora.
             p.setFlags(p.getFlags().or_(TorrentFlags.AUTO_MANAGED).or_(TorrentFlags.DEFAULT_DONT_DOWNLOAD));
-            p.setMax_connections(300);
+            p.setMax_connections(500);
             p.setMax_uploads(16);
             p.setDownload_limit(BURST_LIMIT_BYTES);
 
@@ -952,7 +964,7 @@ public class TorrentEngine {
                     }
                 }
             } else {
-                // Seek (3..5 pecas exatas) ou reproducao deslizante normal (8..10 pecas)
+                // Seek (travado em 3 pecas exatas: rank 0 -> 1 -> 2) ou reproducao deslizante (8..10 pecas)
                 for (int i = effectiveCursor; i <= windowEnd; i++) {
                     if (torrentHandle.havePiece(i)) continue;
                     if (activeCount == 0) {
@@ -960,10 +972,10 @@ public class TorrentEngine {
                         setPieceDeadlineCached(i, 0);
                     } else if (activeCount == 1) {
                         setPiecePriorityCached(i, (byte) 7);
-                        setPieceDeadlineCached(i, inSeekWindow ? 40 : 60);
+                        setPieceDeadlineCached(i, inSeekWindow ? 80 : 60);
                     } else if (activeCount == 2) {
-                        setPiecePriorityCached(i, (byte) 7);
-                        setPieceDeadlineCached(i, inSeekWindow ? 100 : 140);
+                        setPiecePriorityCached(i, inSeekWindow ? (byte) 6 : (byte) 7);
+                        setPieceDeadlineCached(i, inSeekWindow ? 250 : 140);
                     } else if (activeCount == 3) {
                         setPiecePriorityCached(i, (byte) 6);
                         setPieceDeadlineCached(i, inSeekWindow ? 180 : 250);
@@ -1087,10 +1099,10 @@ public class TorrentEngine {
 
     /**
      * Histerese estrita de velocidade:
-     * - TURBO (MAX 3.0 MB/s): apenas inicio, seek ou stall real (>= 600ms)
+     * - TURBO (MAX 3.0 MB/s): apenas inicio ou seek
      * - BOOST (MAX 2.0 MB/s): reproducao quando buffer < 5 pecas
-     * - NORMAL (1.5 MB/s): reproducao estavel (5..9 pecas)
-     * - BUFFER_OK (128 KB/s): buffer cheio (>= 10 pecas)
+     * - NORMAL (1.5 MB/s): reproducao estavel (5..11 pecas)
+     * - BUFFER_OK (512 KB/s): buffer cheio (>= 12 pecas) mantendo seeds quentes
      */
     private void evaluateBandwidthMode() {
         if (!active || !metadataReady) return;
@@ -1211,7 +1223,7 @@ public class TorrentEngine {
             } else if (targetMode == BandwidthMode.BOOST) {
                 label = "BOOST (ate 2.0 MB/s | " + BOOST_WINDOW_PIECES + " pecas)";
             } else if (targetMode == BandwidthMode.BUFFER_OK) {
-                label = "BUFFER OK (128 KB/s keep-alive)";
+                label = "BUFFER OK (512 KB/s keep-alive)";
             } else {
                 label = "NORMAL (1.5 MB/s | " + NORMAL_WINDOW_PIECES + " pecas)";
             }
