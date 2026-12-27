@@ -103,16 +103,16 @@ public class TorrentEngine {
     private static final int KEEP_ALIVE_LIMIT_BYTES = 128 * 1024;            // 128 KB/s (mantem seeds quentes)
     private static final int UPLOAD_LIMIT_BYTES = 256 * 1024;                // 256 KB/s
 
-    // Janela focal por fase (zero pecas distantes roubando banda de 0 / 941 / 581!):
-    // - Boot fase 1: apenas 0, ultima (MKV Cues), 1 e 2 (4 pecas) -> ~15-18s estavel
-    // - Seek rapido: APENAS 3 pecas (ex: 941..943) em 5.0 MB/s -> todas as seeds fecham o keyframe < 3-4s!
-    // - Turbo / inicio: 10 pecas | Boost: 9 pecas | Normal: 8 pecas
+    // Janela focal por fase (equilibrio entre velocidade 3-5 MB/s e ordem estrita):
+    // - Boot fase 1: apenas 0, ultima (MKV Cues), 1 e 2 (4 pecas)
+    // - Seek rapido: 5 pecas em 5.0 MB/s com deadlines ultra-curtos (evita 1.35 MB/s de 3 pecas e dispersao de 16!)
+    // - Turbo / inicio: 12 pecas | Boost: 9 pecas | Normal: 8 pecas
     private static final int HEADER_PROTECT_PIECES = 2;
     private static final int BOOT_WARM_PIECES = 2;
-    private static final int SEEK_WINDOW_PIECES = 3;
+    private static final int SEEK_WINDOW_PIECES = 5;
     private static final int NORMAL_WINDOW_PIECES = 8;
     private static final int BOOST_WINDOW_PIECES = 9;
-    private static final int TURBO_WINDOW_PIECES = 10;
+    private static final int TURBO_WINDOW_PIECES = 12;
     private static final int BUFFER_TARGET_PIECES = 10;
     private static final int BUFFER_RESUME_PIECES = 7;
     private static final int NORMAL_STABLE_PIECES = 6;
@@ -212,14 +212,18 @@ public class TorrentEngine {
                 sp.set_int(settings_pack.int_types.auto_manage_interval.swigValue(), 5);
                 sp.set_int(settings_pack.int_types.download_rate_limit.swigValue(), BURST_LIMIT_BYTES);
                 sp.set_int(settings_pack.int_types.upload_rate_limit.swigValue(), UPLOAD_LIMIT_BYTES);
-                // Pipeline agil (3-5 MB/s no burst sem prender blocos em pecas velhas/distantes):
+                // Pipeline de streaming ultra-rapido:
+                // - piece_timeout=2 (padrao era 20s!): impede 1 peer lento de travar pecas 1, 2 ou 942 por 9s!
+                // - torrent_connect_boost=100 (padrao era 30): conecta em massa na resposta do tracker!
                 sp.set_int(settings_pack.int_types.whole_pieces_threshold.swigValue(), 0);
                 sp.set_int(settings_pack.int_types.request_timeout.swigValue(), 2);
-                sp.set_int(settings_pack.int_types.peer_connect_timeout.swigValue(), 8);
+                sp.set_int(settings_pack.int_types.piece_timeout.swigValue(), 2);
+                sp.set_int(settings_pack.int_types.torrent_connect_boost.swigValue(), 100);
+                sp.set_int(settings_pack.int_types.peer_connect_timeout.swigValue(), 5);
                 sp.set_int(settings_pack.int_types.min_reconnect_time.swigValue(), 2);
                 sp.set_int(settings_pack.int_types.max_failcount.swigValue(), 6);
-                sp.set_int(settings_pack.int_types.request_queue_time.swigValue(), 2);
-                sp.set_int(settings_pack.int_types.max_out_request_queue.swigValue(), 500);
+                sp.set_int(settings_pack.int_types.request_queue_time.swigValue(), 3);
+                sp.set_int(settings_pack.int_types.max_out_request_queue.swigValue(), 800);
                 sp.set_int(settings_pack.int_types.initial_picker_threshold.swigValue(), 0);
                 // CRITICO no Android Wi-Fi: impede o uTP LEDBAT de frear seeds TCP para ~1.1 MB/s!
                 sp.set_int(settings_pack.int_types.mixed_mode_algorithm.swigValue(),
@@ -361,12 +365,12 @@ public class TorrentEngine {
             // Evita que pecas 10..15 roubem a banda da peca 0 e da ultima no arranque.
             log("Baixando peca " + firstFilePiece + " + ultima (" + lastFilePiece + ") primeiro...");
             long waitStart = System.currentTimeMillis();
-            waitForPieces(new int[]{ firstFilePiece, lastFilePiece }, 4500L);
+            waitForPieces(new int[]{ firstFilePiece, lastFilePiece }, 4000L);
 
             boolean hasFirst = hasPieceSafe(firstFilePiece);
             boolean hasLast = hasPieceSafe(lastFilePiece);
             if (!hasFirst && active) {
-                waitForPieces(new int[]{ firstFilePiece }, 2500L);
+                waitForPieces(new int[]{ firstFilePiece }, 2000L);
                 hasFirst = hasPieceSafe(firstFilePiece);
                 hasLast = hasPieceSafe(lastFilePiece);
             }
@@ -838,8 +842,8 @@ public class TorrentEngine {
                 setPieceDeadlineCached(lastFilePiece, 0);
             }
 
-            // Janela focal graduada (3 no seek / 10 no TURBO / 9 no BOOST / 8 no NORMAL):
-            // No seek abre apenas 3 pecas com deadlines apertados para todas as seeds fecharem o keyframe primeiro!
+            // Janela focal graduada (5 no seek / 12 no TURBO / 9 no BOOST / 8 no NORMAL):
+            // Deadlines bem apertados garantem que rank 0..2 terminem primeiro enquanto 3..4/11 saturam seeds!
             boolean inSeekWindow = seekBurstActive && System.currentTimeMillis() < seekBurstUntilMs;
             int activeCount = 0;
             int highestActive = targetPiece;
@@ -850,19 +854,19 @@ public class TorrentEngine {
                     setPieceDeadlineCached(i, 0);
                 } else if (activeCount == 1) {
                     setPiecePriorityCached(i, (byte) 7);
-                    setPieceDeadlineCached(i, inSeekWindow ? 80 : 60);
+                    setPieceDeadlineCached(i, inSeekWindow ? 40 : 60);
                 } else if (activeCount == 2) {
-                    setPiecePriorityCached(i, (byte) 6);
-                    setPieceDeadlineCached(i, inSeekWindow ? 200 : 150);
+                    setPiecePriorityCached(i, (byte) 7);
+                    setPieceDeadlineCached(i, inSeekWindow ? 100 : 140);
                 } else if (activeCount == 3) {
                     setPiecePriorityCached(i, (byte) 6);
-                    setPieceDeadlineCached(i, 280);
+                    setPieceDeadlineCached(i, inSeekWindow ? 180 : 250);
                 } else if (activeCount == 4) {
-                    setPiecePriorityCached(i, (byte) 5);
-                    setPieceDeadlineCached(i, 450);
+                    setPiecePriorityCached(i, (byte) 6);
+                    setPieceDeadlineCached(i, inSeekWindow ? 280 : 400);
                 } else if (activeCount == 5) {
                     setPiecePriorityCached(i, (byte) 5);
-                    setPieceDeadlineCached(i, 650);
+                    setPieceDeadlineCached(i, 600);
                 } else {
                     setPiecePriorityCached(i, (byte) 4);
                 }

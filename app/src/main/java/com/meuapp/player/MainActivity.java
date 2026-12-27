@@ -101,7 +101,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     private volatile long seekTargetMs = 0L;
     private volatile boolean waitingFirstFrame = false;
     private volatile boolean waitingSeekFrame = false;
-    private int displayedBufferAhead = 0;
+    private long bufferedEndTimeMs = 0L;
 
     private final ExecutorService seekExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger seekGeneration = new AtomicInteger(0);
@@ -164,7 +164,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.20 pronto (Seek 3 pecas | Turbo 5.0 / 10 | Boost 2.8 / 9 | Normal 1.7 / 8 | Buffer suave)");
+        log("v1.21 pronto (piece_timeout=2s | boost=100 | Seek 5 pecas | Turbo 5.0 / 12 | Buffer YouTube real)");
         reportPreviousCrashIfAny();
     }
 
@@ -437,6 +437,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         mediaOpenAtMs = 0L;
         waitingFirstFrame = false;
         waitingSeekFrame = false;
+        bufferedEndTimeMs = 0L;
 
         startScreen.setVisibility(View.GONE);
         playerScreen.setVisibility(View.VISIBLE);
@@ -527,11 +528,14 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         seekTargetMs = clampedMs;
         waitingFirstFrame = false;
         waitingSeekFrame = true;
-        displayedBufferAhead = 0;
+        if (isFarSeek || clampedMs > bufferedEndTimeMs) {
+            bufferedEndTimeMs = clampedMs;
+        }
         timeText.setText(formatDuration(clampedMs) + " / " + formatDuration(videoDurationMs));
         int targetProgress = (int) Math.min(1000, Math.max(0, (clampedMs * 1000L) / videoDurationMs));
         seekBar.setProgress(targetProgress);
-        seekBar.setSecondaryProgress(targetProgress);
+        int secProgress = (int) Math.min(1000, Math.max(targetProgress, (bufferedEndTimeMs * 1000L) / videoDurationMs));
+        seekBar.setSecondaryProgress(secProgress);
         spinnerBar.setVisibility(View.VISIBLE);
 
         // Para saltos curtos (<=30s), usa setTime direto (pecas ja estao no buffer)
@@ -755,23 +759,21 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 bufLabel
         ));
 
-        // Barra de buffer suave e proporcional (zero pulo 0 <-> 25 <-> 60):
-        // ancora no thumb real e amortiza quedas rapidas entre ticks para nao ficar piscando.
-        if (seekBar != null && !isTracking && s.numPieces > 1) {
+        // Barra de buffer monotonica estilo YouTube (video.buffered.end):
+        // avanca sempre que novas pecas contiguas chegam e NUNCA pula pra baixo/pra cima!
+        if (seekBar != null && !isTracking && videoDurationMs > 0L && s.numPieces > 1) {
             int cur = seekBar.getProgress();
-            int realAhead = (int) Math.min(1000, (s.bufferAheadPieces * 1000L) / Math.max(1, s.numPieces - 1));
-            int targetAhead = (waitingSeekFrame || s.bufferAheadPieces == 0)
-                    ? 0
-                    : Math.max(realAhead, Math.min(80, s.bufferAheadPieces * 4));
-            if (waitingSeekFrame) {
-                displayedBufferAhead = 0;
-            } else if (targetAhead > displayedBufferAhead) {
-                displayedBufferAhead = targetAhead;
-            } else if (targetAhead < displayedBufferAhead) {
-                int step = Math.max(4, (displayedBufferAhead - targetAhead) / 2);
-                displayedBufferAhead = Math.max(targetAhead, displayedBufferAhead - step);
+            long displayTimeMs = (pendingSeekDisplayMs >= 0L && System.currentTimeMillis() < pendingSeekExpiresAt)
+                    ? pendingSeekDisplayMs
+                    : (vlcPlayer != null && playing ? Math.max(0L, vlcPlayer.getTime()) : 0L);
+            if (!waitingSeekFrame) {
+                double msPerPiece = videoDurationMs / (double) Math.max(1, s.numPieces);
+                long candidateEndMs = displayTimeMs + Math.round(s.bufferAheadPieces * msPerPiece);
+                bufferedEndTimeMs = Math.max(bufferedEndTimeMs, Math.min(videoDurationMs, candidateEndMs));
             }
-            seekBar.setSecondaryProgress(Math.min(1000, cur + displayedBufferAhead));
+            bufferedEndTimeMs = Math.max(bufferedEndTimeMs, displayTimeMs);
+            int secProgress = (int) Math.min(1000, Math.max(cur, (bufferedEndTimeMs * 1000L) / videoDurationMs));
+            seekBar.setSecondaryProgress(secProgress);
         }
     }
 
