@@ -101,6 +101,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
     private volatile long seekTargetMs = 0L;
     private volatile boolean waitingFirstFrame = false;
     private volatile boolean waitingSeekFrame = false;
+    private int displayedBufferAhead = 0;
 
     private final ExecutorService seekExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger seekGeneration = new AtomicInteger(0);
@@ -163,7 +164,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         handleIncomingIntent(getIntent());
 
         handler.postDelayed(uiTicker, 1000L);
-        log("v1.19 pronto (Seek 6 pecas | Turbo 5.0 / 10 | Boost 2.8 / 9 | Normal 1.7 / 8 | Buffer real)");
+        log("v1.20 pronto (Seek 3 pecas | Turbo 5.0 / 10 | Boost 2.8 / 9 | Normal 1.7 / 8 | Buffer suave)");
         reportPreviousCrashIfAny();
     }
 
@@ -252,10 +253,10 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
 
     private void initVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=600");
-        options.add("--file-caching=250");
-        options.add("--live-caching=400");
-        options.add("--prefetch-buffer-size=4096");
+        options.add("--network-caching=400");
+        options.add("--file-caching=200");
+        options.add("--live-caching=300");
+        options.add("--prefetch-buffer-size=2048");
         options.add("--prefetch-read-size=65536");
         options.add("--drop-late-frames");
 
@@ -475,9 +476,9 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         if (vlcPlayer == null || libVLC == null) return;
         Media media = new Media(libVLC, Uri.parse(streamServer.getStreamUrl()));
         media.setHWDecoderEnabled(true, false);
-        media.addOption(":network-caching=600");
-        media.addOption(":file-caching=250");
-        media.addOption(":prefetch-buffer-size=4096");
+        media.addOption(":network-caching=400");
+        media.addOption(":file-caching=200");
+        media.addOption(":prefetch-buffer-size=2048");
         media.addOption(":prefetch-read-size=65536");
         media.addOption(":drop-late-frames");
         if (startMs > 500L) {
@@ -521,11 +522,12 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         final int gen = seekGeneration.incrementAndGet();
 
         pendingSeekDisplayMs = clampedMs;
-        pendingSeekExpiresAt = System.currentTimeMillis() + 8000L;
+        pendingSeekExpiresAt = System.currentTimeMillis() + 15000L;
         seekRequestedAtMs = System.currentTimeMillis();
         seekTargetMs = clampedMs;
         waitingFirstFrame = false;
         waitingSeekFrame = true;
+        displayedBufferAhead = 0;
         timeText.setText(formatDuration(clampedMs) + " / " + formatDuration(videoDurationMs));
         int targetProgress = (int) Math.min(1000, Math.max(0, (clampedMs * 1000L) / videoDurationMs));
         seekBar.setProgress(targetProgress);
@@ -734,7 +736,7 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
         }
         String bufLabel;
         if (s.bufferAheadPieces > 0) {
-            int endPiece = Math.min(s.numPieces - 1, s.currentPiece + s.bufferAheadPieces);
+            int endPiece = Math.min(s.numPieces - 1, s.currentPiece + s.bufferAheadPieces - 1);
             bufLabel = String.format(Locale.getDefault(), "+%d: %d..%d", s.bufferAheadPieces, s.currentPiece, endPiece);
         } else if (s.windowReadyPieces > 0) {
             bufLabel = String.format(Locale.getDefault(), "+0 | jan %d/%d", s.windowReadyPieces, s.windowTotalPieces);
@@ -753,17 +755,23 @@ public class MainActivity extends AppCompatActivity implements TorrentEngine.Eng
                 bufLabel
         ));
 
-        // Ancora a barra de buffer no thumb real (sem salto falso em VBR MKV) e garante visibilidade
-        // alem do raio do thumb branco quando ha >= 1 peca contigua pronta a frente!
+        // Barra de buffer suave e proporcional (zero pulo 0 <-> 25 <-> 60):
+        // ancora no thumb real e amortiza quedas rapidas entre ticks para nao ficar piscando.
         if (seekBar != null && !isTracking && s.numPieces > 1) {
             int cur = seekBar.getProgress();
-            if (s.bufferAheadPieces > 0) {
-                int realAhead = (int) Math.min(1000, (s.bufferAheadPieces * 1000L) / Math.max(1, s.numPieces - 1));
-                int visibleAhead = Math.max(realAhead, Math.min(60, 22 + s.bufferAheadPieces * 3));
-                seekBar.setSecondaryProgress(Math.min(1000, cur + visibleAhead));
-            } else {
-                seekBar.setSecondaryProgress(cur);
+            int realAhead = (int) Math.min(1000, (s.bufferAheadPieces * 1000L) / Math.max(1, s.numPieces - 1));
+            int targetAhead = (waitingSeekFrame || s.bufferAheadPieces == 0)
+                    ? 0
+                    : Math.max(realAhead, Math.min(80, s.bufferAheadPieces * 4));
+            if (waitingSeekFrame) {
+                displayedBufferAhead = 0;
+            } else if (targetAhead > displayedBufferAhead) {
+                displayedBufferAhead = targetAhead;
+            } else if (targetAhead < displayedBufferAhead) {
+                int step = Math.max(4, (displayedBufferAhead - targetAhead) / 2);
+                displayedBufferAhead = Math.max(targetAhead, displayedBufferAhead - step);
             }
+            seekBar.setSecondaryProgress(Math.min(1000, cur + displayedBufferAhead));
         }
     }
 

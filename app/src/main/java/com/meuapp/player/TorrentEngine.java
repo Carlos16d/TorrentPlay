@@ -103,13 +103,13 @@ public class TorrentEngine {
     private static final int KEEP_ALIVE_LIMIT_BYTES = 128 * 1024;            // 128 KB/s (mantem seeds quentes)
     private static final int UPLOAD_LIMIT_BYTES = 256 * 1024;                // 256 KB/s
 
-    // Janela focal por fase (zero pecas distantes roubando banda de 0 / 941 / 524!):
-    // - Boot fase 1: apenas 0, ultima (MKV Cues), 1 e 2 (4 pecas) -> termina rapido e consistente
-    // - Seek rapido: apenas 6 pecas (ex: 941..946) -> todas as seeds fecham o keyframe em ~2-3s
+    // Janela focal por fase (zero pecas distantes roubando banda de 0 / 941 / 581!):
+    // - Boot fase 1: apenas 0, ultima (MKV Cues), 1 e 2 (4 pecas) -> ~15-18s estavel
+    // - Seek rapido: APENAS 3 pecas (ex: 941..943) em 5.0 MB/s -> todas as seeds fecham o keyframe < 3-4s!
     // - Turbo / inicio: 10 pecas | Boost: 9 pecas | Normal: 8 pecas
     private static final int HEADER_PROTECT_PIECES = 2;
     private static final int BOOT_WARM_PIECES = 2;
-    private static final int SEEK_WINDOW_PIECES = 6;
+    private static final int SEEK_WINDOW_PIECES = 3;
     private static final int NORMAL_WINDOW_PIECES = 8;
     private static final int BOOST_WINDOW_PIECES = 9;
     private static final int TURBO_WINDOW_PIECES = 10;
@@ -122,7 +122,7 @@ public class TorrentEngine {
     private static final long BURST_MIN_DURATION_MS = 1200L;
     private static final long BURST_WAIT_TRIGGER_MS = 350L;
     private static final long SEEK_LOCKOUT_MS = 2200L;
-    private static final long SEEK_BURST_MAX_MS = 10000L;
+    private static final long SEEK_BURST_MAX_MS = 12000L;
     private static final long REANNOUNCE_INTERVAL_MS = 12000L;
     private static final int REANNOUNCE_MIN_SEEDS = 8;
 
@@ -838,9 +838,9 @@ public class TorrentEngine {
                 setPieceDeadlineCached(lastFilePiece, 0);
             }
 
-            // Janela focal graduada (6 no seek / 10 no TURBO / 9 no BOOST / 8 no NORMAL):
-            // Deadlines bem apertados nas primeiras pecas para evitar que pecas do fim da janela
-            // (ex: 949, 952, 956 ou 29, 31, 33) terminem antes do keyframe / peca atual!
+            // Janela focal graduada (3 no seek / 10 no TURBO / 9 no BOOST / 8 no NORMAL):
+            // No seek abre apenas 3 pecas com deadlines apertados para todas as seeds fecharem o keyframe primeiro!
+            boolean inSeekWindow = seekBurstActive && System.currentTimeMillis() < seekBurstUntilMs;
             int activeCount = 0;
             int highestActive = targetPiece;
             for (int i = targetPiece; i <= windowEnd; i++) {
@@ -850,10 +850,10 @@ public class TorrentEngine {
                     setPieceDeadlineCached(i, 0);
                 } else if (activeCount == 1) {
                     setPiecePriorityCached(i, (byte) 7);
-                    setPieceDeadlineCached(i, 60);
+                    setPieceDeadlineCached(i, inSeekWindow ? 80 : 60);
                 } else if (activeCount == 2) {
                     setPiecePriorityCached(i, (byte) 6);
-                    setPieceDeadlineCached(i, 150);
+                    setPieceDeadlineCached(i, inSeekWindow ? 200 : 150);
                 } else if (activeCount == 3) {
                     setPiecePriorityCached(i, (byte) 6);
                     setPieceDeadlineCached(i, 280);
@@ -981,7 +981,8 @@ public class TorrentEngine {
             return;
         }
         int contiguous = countContiguousAhead();
-        boolean inSeekLockout = System.currentTimeMillis() < seekBoostUntilMs;
+        long now = System.currentTimeMillis();
+        boolean inSeekLockout = (seekBurstActive && now < seekBurstUntilMs) || (now < seekBoostUntilMs);
 
         if (!inSeekLockout && contiguous >= BUFFER_TARGET_PIECES) {
             if (bandwidthMode != BandwidthMode.BUFFER_OK) {
